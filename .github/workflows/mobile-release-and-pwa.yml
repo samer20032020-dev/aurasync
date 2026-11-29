@@ -43,13 +43,18 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK (API 34 + Build Tools 34.0.0)
-        uses: android-actions/setup-android@v3
-
       - name: Ensure Android Platform 34 and Build-Tools 34.0.0
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          SDKMGR=$(find "${SDK_ROOT}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          if [ ! -f "${SDK_ROOT}/platforms/android-34/android.jar" ] || [ ! -d "${SDK_ROOT}/build-tools/34.0.0" ]; then
+            if [ -n "${SDKMGR}" ]; then
+              yes | "${SDKMGR}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
+              "${SDKMGR}" --sdk_root="${SDK_ROOT}" "platforms;android-34" "build-tools;34.0.0"
+            fi
+          fi
+          ls -la "${SDK_ROOT}/platforms" "${SDK_ROOT}/build-tools"
 
       - name: Install npm dependencies & build frontend
         run: |
