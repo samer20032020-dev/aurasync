@@ -177,23 +177,35 @@ export default function FilesPage({
   }, []);
 
   useEffect(() => {
+    if (refreshTick === 0) return undefined;
     const timer = setTimeout(() => {
-      refreshVisible();
+      if (!document.hidden) refreshVisible();
     }, 2500);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshTick]);
 
-  // Progress listener
+  // Batched progress listener so multi-file uploads don't flood React renders
   useEffect(() => {
     if (!window.electronAPI?.onFileProgress) return undefined;
-    return window.electronAPI.onFileProgress((data) => {
-      if (!data || !data.filePath) return;
-      setProgressMap((prev) => ({
-        ...prev,
-        [data.filePath]: { percent: data.percent || 0, restoring: !!data.restoring }
-      }));
+    let pending = {};
+    let flushTimer = null;
+    const unsub = window.electronAPI.onFileProgress((data) => {
+      if (!data || !data.filePath || document.hidden) return;
+      pending[data.filePath] = { percent: data.percent || 0, restoring: !!data.restoring };
+      if (!flushTimer) {
+        flushTimer = setTimeout(() => {
+          flushTimer = null;
+          const batch = pending;
+          pending = {};
+          setProgressMap((prev) => ({ ...prev, ...batch }));
+        }, 200);
+      }
     });
+    return () => {
+      if (flushTimer) clearTimeout(flushTimer);
+      if (unsub) unsub();
+    };
   }, []);
 
   // Bulk operation progress listener (purge & restore)

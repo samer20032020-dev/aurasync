@@ -20,7 +20,7 @@ const PAGE_KEYS = {
   settings: { title: 'settings.title', subtitle: 'settings.subtitle' }
 };
 
-export default function TopBar({
+export default React.memo(function TopBar({
   page,
   stats,
   hasAccounts,
@@ -100,4 +100,4 @@ export default function TopBar({
       </div>
     </header>
   );
-}
+});

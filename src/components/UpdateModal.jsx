@@ -40,9 +40,7 @@ export default function UpdateModal({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 select-none"
       style={{
-        background: 'rgba(5, 8, 15, 0.75)',
-        backdropFilter: 'blur(10px)',
-        WebkitBackdropFilter: 'blur(10px)'
+        background: 'rgba(5, 8, 15, 0.82)'
       }}
     >
       <div

@@ -66,6 +66,17 @@ class OneDriveService {
   }
 
   loadCredentials() {
+    const now = Date.now();
+    const credsVer = typeof providerCredentials.getVersion === 'function' ? providerCredentials.getVersion() : 0;
+    if (
+      this._credsCache &&
+      this._credsCachePath === this.credentialsPath &&
+      this._credsVersion === credsVer &&
+      (now - (this._credsCacheAt || 0) < 15000)
+    ) {
+      return this._credsCache;
+    }
+
     let raw = null;
     try {
       if (fs.existsSync(this.credentialsPath)) {
@@ -78,7 +89,11 @@ class OneDriveService {
     }
 
     if (!raw || !raw.client_id) return null;
-    return { clientId: raw.client_id, tenant: raw.tenant || 'common' };
+    this._credsCache = { clientId: raw.client_id, tenant: raw.tenant || 'common' };
+    this._credsCachePath = this.credentialsPath;
+    this._credsVersion = credsVer;
+    this._credsCacheAt = now;
+    return this._credsCache;
   }
 
   isConfigured() {

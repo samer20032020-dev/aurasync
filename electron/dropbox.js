@@ -58,6 +58,17 @@ class DropboxService {
   }
 
   loadCredentials() {
+    const now = Date.now();
+    const credsVer = typeof providerCredentials.getVersion === 'function' ? providerCredentials.getVersion() : 0;
+    if (
+      this._credsCache &&
+      this._credsCachePath === this.credentialsPath &&
+      this._credsVersion === credsVer &&
+      (now - (this._credsCacheAt || 0) < 15000)
+    ) {
+      return this._credsCache;
+    }
+
     let raw = null;
     try {
       if (fs.existsSync(this.credentialsPath)) {
@@ -70,7 +81,11 @@ class DropboxService {
     }
 
     if (!raw || !raw.app_key) return null;
-    return { appKey: raw.app_key, appSecret: raw.app_secret || null };
+    this._credsCache = { appKey: raw.app_key, appSecret: raw.app_secret || null };
+    this._credsCachePath = this.credentialsPath;
+    this._credsVersion = credsVer;
+    this._credsCacheAt = now;
+    return this._credsCache;
   }
 
   isConfigured() {

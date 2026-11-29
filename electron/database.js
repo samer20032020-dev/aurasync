@@ -10,6 +10,8 @@ let dbPath = '';
 let saveTimer = null;
 let isSaving = false;
 let pendingSave = false;
+let lastBakCopyAt = 0;
+let logInsertCount = 0;
 let SQLInstance = null;
 
 function cleanStaleJournalFiles(targetPath) {
@@ -25,7 +27,7 @@ function cleanStaleJournalFiles(targetPath) {
   }
 }
 
-function writeDbAtomically(targetPath, buffer) {
+function writeDbAtomically(targetPath, buffer, { forceBackup = false } = {}) {
   if (!targetPath || !buffer) return;
   const dir = path.dirname(targetPath);
   if (!fs.existsSync(dir)) {
@@ -44,12 +46,14 @@ function writeDbAtomically(targetPath, buffer) {
     fs.closeSync(fd);
   }
 
-  // 2. If healthy target exists, keep rolling backup
-  if (fs.existsSync(targetPath)) {
+  // 2. Refresh rolling backup periodically (at most once per 60s unless forced)
+  const now = Date.now();
+  if ((forceBackup || now - lastBakCopyAt > 60000 || !fs.existsSync(bakPath)) && fs.existsSync(targetPath)) {
     try {
       const currentStat = fs.statSync(targetPath);
       if (currentStat.size > 0) {
         fs.copyFileSync(targetPath, bakPath);
+        lastBakCopyAt = now;
       }
     } catch (_) {}
   }
@@ -84,7 +88,7 @@ function writeDbAtomically(targetPath, buffer) {
 }
 
 function scheduleSave() {
-  if (saveTimer) clearTimeout(saveTimer);
+  if (saveTimer) return;
   saveTimer = setTimeout(async () => {
     saveTimer = null;
     if (isSaving) {
@@ -106,15 +110,18 @@ function scheduleSave() {
         scheduleSave();
       }
     }
-  }, 800);
+  }, 3500);
 }
 
 function forceSave() {
-  if (saveTimer) clearTimeout(saveTimer);
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
   try {
     if (db) {
       const data = db.export();
-      writeDbAtomically(dbPath, Buffer.from(data));
+      writeDbAtomically(dbPath, Buffer.from(data), { forceBackup: true });
     }
   } catch (e) {
     console.error('DB force save error:', e);
@@ -1144,11 +1151,15 @@ function addLog(type, message, filePath = null) {
     [type, message, filePath]
   );
 
-  // Keep last 1,000 logs to stay lightweight
-  runSql(`
-    DELETE FROM activity_logs 
-    WHERE id NOT IN (SELECT id FROM activity_logs ORDER BY id DESC LIMIT 1000)
-  `);
+  // Prune excess logs every 40 inserts instead of running a subquery on every log line
+  logInsertCount++;
+  if (logInsertCount >= 40) {
+    logInsertCount = 0;
+    runSql(`
+      DELETE FROM activity_logs 
+      WHERE id NOT IN (SELECT id FROM activity_logs ORDER BY id DESC LIMIT 1000)
+    `);
+  }
 }
 
 function getRecentLogs(limit = 100, typeFilter = null) {
@@ -1251,7 +1262,8 @@ function getAllSettings() {
     maxConcurrentUploads: '4',
     uploadSpeedLimitMB: '0',
     reverseSyncIntervalMin: '2',
-    syncMode: 'safe'
+    syncMode: 'safe',
+    perfLiteMode: 'false'
   };
   if (!db) return defaults;
   const rows = allRows('SELECT key, value FROM settings');

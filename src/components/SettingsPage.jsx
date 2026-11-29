@@ -217,7 +217,7 @@ export default function SettingsPage({
   providers = [],
   folders = [],
   showToast,
-  appVersion = '1.7.108',
+  appVersion = '1.7.109',
   updateInfo = null,
   isDownloadingUpdate = false,
   updateProgress = null,
@@ -1216,7 +1216,8 @@ export default function SettingsPage({
                 {[
                   { icon: Minimize2, title: t('settings.minimizeTitle'), desc: t('settings.minimizeDesc'), key: 'minimizeToTray' },
                   { icon: Rocket, title: t('settings.startOnBootTitle'), desc: t('settings.startOnBootDesc'), key: 'startOnBoot' },
-                  { icon: Bell, title: t('settings.notificationsTitle'), desc: t('settings.notificationsDesc'), key: 'notifications' }
+                  { icon: Bell, title: t('settings.notificationsTitle'), desc: t('settings.notificationsDesc'), key: 'notifications' },
+                  { icon: Zap, title: t('settings.perfLiteTitle'), desc: t('settings.perfLiteDesc'), key: 'perfLiteMode' }
                 ].map((item) => (
                   <div key={item.key} className="setting-row">
                     <div className="flex items-start gap-3 min-w-0">

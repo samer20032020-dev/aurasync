@@ -72,6 +72,7 @@ function initTray(mainWindow, onSyncNow) {
     tray.setToolTip('AuraSync — النسخ الاحتياطي السحابي');
 
     let updateTimer = null;
+    let lastStatusLine = null;
     const doUpdateContextMenu = () => {
       try {
         if (!tray || tray.isDestroyed()) return;
@@ -79,6 +80,8 @@ function initTray(mainWindow, onSyncNow) {
         const statusLine = `${stats.totalFolders} مجلدات · ${stats.syncedFiles} ملف محمي${
           stats.pendingFiles > 0 ? ` · ${stats.pendingFiles} قيد الرفع` : ''
         }`;
+        if (statusLine === lastStatusLine) return;
+        lastStatusLine = statusLine;
         const contextMenu = Menu.buildFromTemplate([
           {
             label: 'AuraSync — النسخ الاحتياطي السحابي',

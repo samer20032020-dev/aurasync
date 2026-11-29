@@ -82,7 +82,7 @@ export default function QuickSearch({ open, onClose, showToast }) {
   return (
     <div
       className="fixed inset-0 z-[70] flex items-start justify-center pt-[12vh] p-4"
-      style={{ background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(6px)' }}
+      style={{ background: 'rgba(0,0,0,0.68)' }}
       onClick={onClose}
     >
       <div

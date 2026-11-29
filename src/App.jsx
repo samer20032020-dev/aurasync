@@ -110,7 +110,8 @@ function DesktopAppShell({ onEnterMobileMode }) {
     language: 'ar',
     excludePatterns: '',
     maxFileSizeMB: '0',
-    syncMode: 'safe'
+    syncMode: 'safe',
+    perfLiteMode: 'false'
   });
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncingFolderId, setSyncingFolderId] = useState(null);
@@ -143,7 +144,7 @@ function DesktopAppShell({ onEnterMobileMode }) {
   const [newFolderName, setNewFolderName] = useState('');
   const [folderDeleteModal, setFolderDeleteModal] = useState(null);
   const [isMaximized, setIsMaximized] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.7.108');
+  const [appVersion, setAppVersion] = useState('1.7.109');
   const [uploadSpeed, setUploadSpeed] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
   const [remoteFolders, setRemoteFolders] = useState([]);
@@ -312,6 +313,17 @@ function DesktopAppShell({ onEnterMobileMode }) {
   };
 
   const lastSpeedValueRef = useRef(0);
+  const snapshotsRef = useRef({ folders: '', stats: '', logs: '', settings: '', providers: '' });
+
+  const setIfChanged = (key, setter, nextValue) => {
+    if (nextValue === null || nextValue === undefined) return;
+    try {
+      const sig = JSON.stringify(nextValue);
+      if (snapshotsRef.current[key] === sig) return;
+      snapshotsRef.current[key] = sig;
+    } catch (_) {}
+    setter(nextValue);
+  };
 
   const refreshAllData = async () => {
     if (!window.electronAPI) return;
@@ -320,24 +332,24 @@ function DesktopAppShell({ onEnterMobileMode }) {
       const [foldersRes, statsRes, logsRes, settingsRes, providersRes] = await Promise.allSettled([
         window.electronAPI.getFolders ? window.electronAPI.getFolders() : Promise.resolve(null),
         window.electronAPI.getAppStats ? window.electronAPI.getAppStats() : Promise.resolve(null),
-        window.electronAPI.getLogs ? window.electronAPI.getLogs(200) : Promise.resolve(null),
+        window.electronAPI.getLogs ? window.electronAPI.getLogs(120) : Promise.resolve(null),
         window.electronAPI.getSettings ? window.electronAPI.getSettings() : Promise.resolve(null),
         window.electronAPI.getProviders ? window.electronAPI.getProviders() : Promise.resolve(null),
       ]);
 
-      if (foldersRes.status === 'fulfilled' && foldersRes.value) setFolders(foldersRes.value);
-      if (statsRes.status === 'fulfilled' && statsRes.value) setStats(statsRes.value);
-      if (logsRes.status === 'fulfilled' && logsRes.value) setLogs(logsRes.value);
-      if (settingsRes.status === 'fulfilled' && settingsRes.value) setSettings(settingsRes.value);
+      if (foldersRes.status === 'fulfilled' && foldersRes.value) setIfChanged('folders', setFolders, foldersRes.value);
+      if (statsRes.status === 'fulfilled' && statsRes.value) setIfChanged('stats', setStats, statsRes.value);
+      if (logsRes.status === 'fulfilled' && logsRes.value) setIfChanged('logs', setLogs, logsRes.value);
+      if (settingsRes.status === 'fulfilled' && settingsRes.value) setIfChanged('settings', setSettings, settingsRes.value);
       if (providersRes.status === 'fulfilled' && Array.isArray(providersRes.value)) {
-        setProviders(providersRes.value);
+        setIfChanged('providers', setProviders, providersRes.value);
       }
     } catch (err) {
       console.error('Error refreshing app data:', err);
     }
   };
 
-  // Sync theme changes with DOM
+  // Sync theme & ultra-lite performance mode with DOM
   useEffect(() => {
     const root = document.documentElement;
     root.classList.remove('theme-midnight', 'theme-dark', 'theme-light', 'dark');
@@ -348,7 +360,8 @@ function DesktopAppShell({ onEnterMobileMode }) {
     } else {
       root.classList.add('theme-dark', 'dark');
     }
-  }, [settings.theme]);
+    root.classList.toggle('perf-lite', settings.perfLiteMode === 'true');
+  }, [settings.theme, settings.perfLiteMode]);
 
   // Sync language/direction with DOM
   useEffect(() => {
@@ -386,22 +399,22 @@ function DesktopAppShell({ onEnterMobileMode }) {
 
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        container.scrollBy({ top: 120, behavior: 'smooth' });
+        container.scrollBy({ top: 120, behavior: 'auto' });
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        container.scrollBy({ top: -120, behavior: 'smooth' });
+        container.scrollBy({ top: -120, behavior: 'auto' });
       } else if (e.key === 'PageDown') {
         e.preventDefault();
-        container.scrollBy({ top: container.clientHeight * 0.75, behavior: 'smooth' });
+        container.scrollBy({ top: container.clientHeight * 0.75, behavior: 'auto' });
       } else if (e.key === 'PageUp') {
         e.preventDefault();
-        container.scrollBy({ top: -container.clientHeight * 0.75, behavior: 'smooth' });
+        container.scrollBy({ top: -container.clientHeight * 0.75, behavior: 'auto' });
       } else if (e.key === 'Home') {
         e.preventDefault();
-        container.scrollTo({ top: 0, behavior: 'smooth' });
+        container.scrollTo({ top: 0, behavior: 'auto' });
       } else if (e.key === 'End') {
         e.preventDefault();
-        container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+        container.scrollTo({ top: container.scrollHeight, behavior: 'auto' });
       }
     };
 
@@ -451,12 +464,13 @@ function DesktopAppShell({ onEnterMobileMode }) {
 
     let folderRefreshTimer = null;
     const cleanupStats = window.electronAPI.onStatsUpdated((newStats) => {
-      setStats(newStats);
+      setIfChanged('stats', setStats, newStats);
+      if (document.hidden) return;
       if (folderRefreshTimer) clearTimeout(folderRefreshTimer);
       folderRefreshTimer = setTimeout(() => {
         folderRefreshTimer = null;
-        window.electronAPI.getFolders().then((f) => f && setFolders(f)).catch(() => {});
-      }, 350);
+        window.electronAPI.getFolders().then((f) => f && setIfChanged('folders', setFolders, f)).catch(() => {});
+      }, 450);
     });
 
     const cleanupSyncing = window.electronAPI.onFileSyncing(() => {
@@ -493,6 +507,7 @@ function DesktopAppShell({ onEnterMobileMode }) {
       : null;
 
     const speedInterval = setInterval(() => {
+      if (document.hidden) return;
       if (speedSamplesRef.current.length === 0 && lastSpeedValueRef.current === 0) return;
       const now = Date.now();
       const cutoff = now - 3000;
@@ -504,7 +519,7 @@ function DesktopAppShell({ onEnterMobileMode }) {
         lastSpeedValueRef.current = nextSpeed;
         setUploadSpeed(nextSpeed);
       }
-    }, 900);
+    }, 1000);
 
     const cleanupQuota = window.electronAPI.onQuotaWarning
       ? window.electronAPI.onQuotaWarning(() => {
@@ -514,7 +529,7 @@ function DesktopAppShell({ onEnterMobileMode }) {
 
     const cleanupFoldersUpdated = window.electronAPI.onFoldersUpdated
       ? window.electronAPI.onFoldersUpdated(() => {
-          refreshAllData();
+          if (!document.hidden) refreshAllData();
         })
       : null;
 
@@ -530,13 +545,22 @@ function DesktopAppShell({ onEnterMobileMode }) {
         })
       : null;
 
-    const interval = setInterval(refreshAllData, 15000);
+    const interval = setInterval(() => {
+      if (!document.hidden) refreshAllData();
+    }, 30000);
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        refreshAllData();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     const remoteWarmupTimer = setTimeout(() => {
       fetchRemoteFolders(true);
     }, 4500);
 
     return () => {
       clearTimeout(remoteWarmupTimer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (logFlushTimer) clearTimeout(logFlushTimer);
       if (folderRefreshTimer) clearTimeout(folderRefreshTimer);
       cleanupLog();
@@ -1139,7 +1163,7 @@ function DesktopAppShell({ onEnterMobileMode }) {
 
         {/* Format Cloud Confirmation & Progress Modal */}
         {showFormatCloudModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.75)', backdropFilter: 'blur(6px)' }}>
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.82)' }}>
             <div className="surface p-6 w-full max-w-lg fade-in" style={{ boxShadow: '0 24px 64px rgba(0,0,0,0.6)', border: '1px solid rgba(239, 68, 68, 0.3)' }}>
               {/* Header */}
               <div className="flex items-start justify-between mb-4">

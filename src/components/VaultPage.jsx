@@ -795,27 +795,26 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
 
     return (
       <div className="flex-1 flex flex-col items-center justify-center max-w-lg mx-auto w-full py-3 pb-8">
-        {/* Harmonized Ultra-Soft & Serene Glass Panel */}
-        <div className="w-full relative overflow-hidden rounded-[30px] p-6 sm:p-7 bg-gradient-to-b from-white/[0.05] via-white/[0.02] to-transparent border border-white/10 shadow-2xl backdrop-blur-2xl flex flex-col gap-5">
-          {/* Subtle Ambient Radial Backlight */}
-          <div className={`absolute -top-16 -right-16 w-60 h-60 rounded-full blur-3xl pointer-events-none transition-all duration-700 ${
-            browserGuardStatus.enabled ? 'bg-cyan-500/15' : 'bg-slate-500/5'
-          }`} />
-          <div className={`absolute -bottom-16 -left-16 w-60 h-60 rounded-full blur-3xl pointer-events-none transition-all duration-700 ${
-            browserGuardStatus.enabled ? 'bg-indigo-500/10' : 'bg-transparent'
-          }`} />
+        {/* Clean lightweight glass-style card without GPU blur passes */}
+        <div className="w-full relative overflow-hidden rounded-[30px] p-6 sm:p-7 bg-[var(--bg-surface)] border border-white/10 shadow-xl flex flex-col gap-5">
+          {/* Lightweight Radial Glow (no blur-3xl compositing pass) */}
+          <div
+            className="absolute -top-16 -right-16 w-60 h-60 rounded-full pointer-events-none"
+            style={{
+              background: browserGuardStatus.enabled
+                ? 'radial-gradient(circle, rgba(6,182,212,0.14) 0%, transparent 70%)'
+                : 'radial-gradient(circle, rgba(148,163,184,0.06) 0%, transparent 70%)'
+            }}
+          />
 
-          {/* 1. Header & Master Switch Row (Concept B + VisionOS) */}
+          {/* 1. Header & Master Switch Row */}
           <div className="flex items-center justify-between gap-4 relative z-10">
             <div className="flex items-center gap-3.5">
               {/* Serene Shield Orb */}
               <div className="relative">
-                <div className={`absolute inset-0 rounded-full blur-md transition-all duration-500 ${
-                  browserGuardStatus.enabled ? 'bg-cyan-400/30 scale-125' : 'bg-transparent'
-                }`} />
-                <div className={`relative w-12 h-12 rounded-2xl flex items-center justify-center border transition-all duration-300 shadow-md ${
+                <div className={`relative w-12 h-12 rounded-2xl flex items-center justify-center border transition-colors duration-150 ${
                   browserGuardStatus.enabled
-                    ? 'bg-gradient-to-tr from-cyan-500/20 to-teal-500/20 border-cyan-400/40 text-cyan-400 shadow-cyan-500/20'
+                    ? 'bg-gradient-to-tr from-cyan-500/20 to-teal-500/20 border-cyan-400/40 text-cyan-400'
                     : 'bg-white/5 border-white/10 text-slate-400'
                 }`}>
                   <ShieldCheck className="w-6 h-6 stroke-[1.9]" />
@@ -1497,7 +1496,7 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
           ADD ITEM MODAL (3 DISTINCT MODES AS REQUESTED)
       ======================================================== */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="w-full max-w-lg rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-color)] p-6 shadow-2xl flex flex-col gap-5 animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -1640,7 +1639,7 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
           IMAGE PREVIEW MODAL
       ======================================================== */}
       {previewItem && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-6">
+        <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-6">
           <div className="w-full max-w-2xl max-h-[90vh] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-color)] p-5 flex flex-col gap-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-3">
               <div className="flex items-center gap-2 min-w-0">
@@ -1693,7 +1692,7 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
           BROWSER GUARD PIN SETUP MODAL
       ======================================================== */}
       {isPinModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/82 flex items-center justify-center p-4">
           <div className="w-full max-w-sm rounded-3xl bg-[var(--bg-surface)] border border-white/10 p-6 flex flex-col gap-4 shadow-2xl animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-3">
               <div className="flex items-center gap-2.5">
@@ -1775,7 +1774,7 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
           CHANGE VAULT MASTER PASSWORD MODAL
       ======================================================== */}
       {isChangePassOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/82 flex items-center justify-center p-4">
           <div className="w-full max-w-sm rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-color)] p-6 flex flex-col gap-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-3">
               <div className="flex items-center gap-2">

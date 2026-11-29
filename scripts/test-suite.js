@@ -508,7 +508,7 @@ async function runTests() {
   console.log('\n--- 12. Regression Checks (v1.7.66) ---');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  assert(pkg.version === '1.7.108', 'package.json version is 1.7.108', pkg.version);
+  assert(pkg.version === '1.7.109', 'package.json version is 1.7.109', pkg.version);
 
   const winTargets = (pkg.build && pkg.build.win && pkg.build.win.target) || [];
   assert(
@@ -1962,7 +1962,7 @@ async function runTests() {
   assert(projectMcpSrc.includes('"swarm-code"'), '.mcp.json in workspace includes swarm-code server');
   assert(JSON.parse(projectMcpSrc).mcpServers != null, '.mcp.json parses as valid MCP server configuration');
 
-  assert(pkgJsonRaw.version === '1.7.108', 'package.json version matches 1.7.108');
+  assert(pkgJsonRaw.version === '1.7.109', 'package.json version matches 1.7.109');
 
   // Test 41: PWA Files & Manifest Verification
   console.log('\n--- 41. PWA (Progressive Web App) Files Verification ---');
@@ -2014,6 +2014,21 @@ async function runTests() {
     assert(engineSrc.includes('liteMode'), 'mobileEngine.settings includes liteMode for ultra-lite UI');
     assert(engineSrc.includes('MOBILE_PWA_URL') || engineSrc.includes('mobile/?mobile=1'), 'mobileEngine defines MOBILE_PWA_URL constant');
   }
+
+  // Test 42: Desktop Performance & Responsiveness Optimizations
+  console.log('\n--- 42. Desktop Performance & Responsiveness Verification ---');
+  const mainWinSrc = fs.readFileSync(path.join(rootDir, 'electron', 'main.js'), 'utf8');
+  assert(mainWinSrc.includes('transparent: false') && mainWinSrc.includes('backgroundThrottling: true'), 'mainWindow disables DWM transparent alpha overhead and enables background throttling');
+  assert(!mainWinSrc.includes("console-message'") || mainWinSrc.includes('fs.appendFile('), 'main.js writes runtime/renderer logs asynchronously');
+
+  const dbPerfSrc = fs.readFileSync(path.join(rootDir, 'electron', 'database.js'), 'utf8');
+  assert(dbPerfSrc.includes('3500') && dbPerfSrc.includes('logInsertCount'), 'database.js coalesces disk saves (3.5s) and batches activity_logs pruning');
+
+  const cssPerfSrc = fs.readFileSync(path.join(rootDir, 'src', 'index.css'), 'utf8');
+  assert(!cssPerfSrc.includes('backdrop-filter') && cssPerfSrc.includes('html.perf-lite'), 'index.css eliminates GPU backdrop-filter blur and supports html.perf-lite');
+
+  const appPerfSrc = fs.readFileSync(path.join(rootDir, 'src', 'App.jsx'), 'utf8');
+  assert(appPerfSrc.includes('setIfChanged') && appPerfSrc.includes('document.hidden'), 'App.jsx prevents identical-state re-renders and pauses polling while hidden');
 
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);

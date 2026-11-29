@@ -122,6 +122,17 @@ class GoogleDriveService {
   }
 
   loadCredentials() {
+    const now = Date.now();
+    const credsVer = typeof providerCredentials.getVersion === 'function' ? providerCredentials.getVersion() : 0;
+    if (
+      this._credsCache &&
+      this._credsCachePath === this.credentialsPath &&
+      this._credsVersion === credsVer &&
+      (now - (this._credsCacheAt || 0) < 15000)
+    ) {
+      return this._credsCache;
+    }
+
     let key = null;
 
     if (fs.existsSync(this.credentialsPath)) {
@@ -142,11 +153,16 @@ class GoogleDriveService {
       );
     }
 
-    return {
+    const result = {
       clientId: key.client_id,
       clientSecret: key.client_secret,
       redirectUris: key.redirect_uris || ['http://localhost']
     };
+    this._credsCache = result;
+    this._credsCachePath = this.credentialsPath;
+    this._credsVersion = credsVer;
+    this._credsCacheAt = now;
+    return result;
   }
 
   async initialize() {

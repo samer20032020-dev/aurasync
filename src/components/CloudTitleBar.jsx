@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Minus, Square, Copy, X, Cloud } from 'lucide-react';
 import { useI18n } from '../i18n';
 
-export default function CloudTitleBar({ stats, isSyncing, isMaximized: propIsMaximized }) {
+export default React.memo(function CloudTitleBar({ stats, isSyncing, isMaximized: propIsMaximized }) {
   const { lang } = useI18n();
   const [isMaximized, setIsMaximized] = useState(propIsMaximized || false);
   const lastMaxClickRef = useRef(0);
@@ -59,23 +59,21 @@ export default function CloudTitleBar({ stats, isSyncing, isMaximized: propIsMax
       onDoubleClick={handleMaximize}
       className="window-drag-region h-10 w-full flex items-center justify-between px-3 shrink-0 select-none relative z-50"
       style={{
-        background: 'rgba(255, 255, 255, 0.02)',
-        borderBottom: '1px solid var(--border-color)',
-        backdropFilter: 'blur(16px)',
-        WebkitBackdropFilter: 'blur(16px)',
+        background: 'var(--bg-sidebar)',
+        borderBottom: '1px solid var(--border-color)'
       }}
     >
       {/* Cloud App Identity */}
       <div className="flex items-center gap-2.5 window-no-drag">
         <div
-          className="flex items-center justify-center w-6 h-6 rounded-lg transition-all"
+          className="flex items-center justify-center w-6 h-6 rounded-lg"
           style={{
             backgroundColor: 'var(--accent-soft)',
             border: '1px solid var(--border-strong)',
             color: 'var(--accent)'
           }}
         >
-          <Cloud className={`w-3.5 h-3.5 ${isSyncing ? 'animate-bounce' : ''}`} />
+          <Cloud className="w-3.5 h-3.5" />
         </div>
         <div className="flex items-center gap-2">
           <span className="text-[12.5px] font-extrabold tracking-wide" style={{ color: 'var(--text-main)' }}>
@@ -129,7 +127,7 @@ export default function CloudTitleBar({ stats, isSyncing, isMaximized: propIsMax
         {/* Close */}
         <button
           onClick={handleClose}
-          className="w-8 h-7 rounded-md flex items-center justify-center text-slate-400 hover:text-rose-200 hover:bg-rose-500/25 active:scale-95 transition-all"
+          className="w-8 h-7 rounded-md flex items-center justify-center text-slate-400 hover:text-rose-200 hover:bg-rose-500/25 active:scale-95 transition-colors"
           title={isRtl ? 'إغلاق البرنامج' : 'Close'}
           aria-label="Close"
         >
@@ -138,4 +136,4 @@ export default function CloudTitleBar({ stats, isSyncing, isMaximized: propIsMax
       </div>
     </div>
   );
-}
+});

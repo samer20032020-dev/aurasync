@@ -17,13 +17,13 @@ import { useI18n } from '../i18n';
 import { formatBytes, formatPercent } from '../format';
 import BrandLogo from './BrandLogo';
 
-export default function Sidebar({
+export default React.memo(function Sidebar({
   activePage,
   onNavigate,
   providers = [],
   stats,
   isSyncing,
-  version = '1.7.108',
+  version = '1.7.109',
   updateInfo = null,
   onOpenUpdate = null
 }) {
@@ -212,12 +212,11 @@ export default function Sidebar({
           <span className="flex-1 truncate text-start">{t('nav.settings')}</span>
           {updateInfo?.updateAvailable && !updateInfo?.isMobileRelease && (
             <span
-              className="badge text-[9.5px] px-2 py-0.5 font-black animate-pulse shrink-0"
+              className="badge text-[9.5px] px-2 py-0.5 font-black shrink-0"
               style={{
                 background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
                 color: '#fff',
-                border: 'none',
-                boxShadow: '0 0 10px rgba(245, 158, 11, 0.4)'
+                border: 'none'
               }}
             >
               تحديث
@@ -227,4 +226,4 @@ export default function Sidebar({
       </div>
     </aside>
   );
-}
+});

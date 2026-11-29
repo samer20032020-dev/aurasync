@@ -32,10 +32,11 @@ app.isQuitting = false;
 
 const logStartup = (msg) => {
   // Logs live in the app's private userData folder only — never next to the
-  // installed app or inside the project folder.
+  // installed app or inside the project folder. Non-blocking async append so
+  // startup and window events never stall the Electron main thread.
   try {
     const p = path.join(app.getPath('userData'), 'app-startup.log');
-    fs.appendFileSync(p, `[${new Date().toISOString()}] ${msg}\n`);
+    fs.appendFile(p, `[${new Date().toISOString()}] ${msg}\n`, () => {});
   } catch (_) {}
 };
 
@@ -164,47 +165,49 @@ app.on('second-instance', (event, commandLine) => {
   handleCliArgs(commandLine);
 });
 
-// Repair legacy auto-start entries so boot launches always stay in the tray,
-// and consolidate duplicated entries into a single "AuraSync" Run key.
+// Repair legacy auto-start entries asynchronously so boot launches always
+// stay in the tray without ever blocking the main event loop.
 function ensureAutoStartMinimized() {
   if (process.platform !== 'win32') return;
   setTimeout(() => {
     try {
-      const { execFileSync } = require('child_process');
+      const { execFile } = require('child_process');
       const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
 
-      const readEntry = (name) => {
-        try {
-          const out = execFileSync('reg', ['query', RUN_KEY, '/v', name], { encoding: 'utf8', windowsHide: true });
-          const match = out.match(new RegExp(name + '\\s+REG_SZ\\s+(.+)'));
-          return match ? match[1].trim() : null;
-        } catch (_) {
-          return null;
+      const readEntry = (name) =>
+        new Promise((resolve) => {
+          try {
+            execFile('reg', ['query', RUN_KEY, '/v', name], { encoding: 'utf8', windowsHide: true }, (err, out) => {
+              if (err || !out) return resolve(null);
+              const match = out.match(new RegExp(name + '\\s+REG_SZ\\s+(.+)'));
+              resolve(match ? match[1].trim() : null);
+            });
+          } catch (_) {
+            resolve(null);
+          }
+        });
+
+      Promise.all([readEntry('AuraSync'), readEntry('electron.app.AuraSync')]).then(([installerEntry, electronEntry]) => {
+        if (!installerEntry && !electronEntry) return;
+
+        const source = installerEntry || electronEntry;
+        const quoted = source.match(/^"([^"]+)"/);
+        const exePath = (quoted ? quoted[1] : source.split(' ')[0]).replace(/"/g, '');
+        if (!/AuraSync\.exe$/i.test(exePath)) return;
+
+        const desired = `"${exePath}" --minimized`;
+        if (installerEntry !== desired) {
+          execFile('reg', ['add', RUN_KEY, '/v', 'AuraSync', '/t', 'REG_SZ', '/d', desired, '/f'], { windowsHide: true }, () => {
+            logStartup(`[Process ${process.pid}] Auto-start entry repaired with --minimized.`);
+          });
         }
-      };
 
-      const installerEntry = readEntry('AuraSync');
-      const electronEntry = readEntry('electron.app.AuraSync');
-      if (!installerEntry && !electronEntry) return; // no auto-start at all
-
-      const source = installerEntry || electronEntry;
-      const quoted = source.match(/^"([^"]+)"/);
-      const exePath = (quoted ? quoted[1] : source.split(' ')[0]).replace(/"/g, '');
-      if (!/AuraSync\.exe$/i.test(exePath)) return;
-
-      const desired = `"${exePath}" --minimized`;
-      if (installerEntry !== desired) {
-        execFileSync('reg', ['add', RUN_KEY, '/v', 'AuraSync', '/t', 'REG_SZ', '/d', desired, '/f'], { windowsHide: true });
-        logStartup(`[Process ${process.pid}] Auto-start entry repaired with --minimized.`);
-      }
-
-      // Remove the duplicated Electron entry (used to open the window at boot)
-      if (electronEntry) {
-        try {
-          execFileSync('reg', ['delete', RUN_KEY, '/v', 'electron.app.AuraSync', '/f'], { windowsHide: true });
-          logStartup(`[Process ${process.pid}] Duplicate auto-start entry removed.`);
-        } catch (_) {}
-      }
+        if (electronEntry) {
+          execFile('reg', ['delete', RUN_KEY, '/v', 'electron.app.AuraSync', '/f'], { windowsHide: true }, () => {
+            logStartup(`[Process ${process.pid}] Duplicate auto-start entry removed.`);
+          });
+        }
+      }).catch(() => {});
     } catch (err) {
       logStartup(`[Process ${process.pid}] Auto-start repair skipped: ${err.message}`);
     }
@@ -655,8 +658,8 @@ function createWindow() {
     minWidth: 960,
     minHeight: 640,
     title: 'AuraSync',
-    backgroundColor: '#00000000',
-    transparent: true,
+    backgroundColor: '#000000',
+    transparent: false,
     frame: false,
     hasShadow: true,
     icon: path.join(__dirname, '..', 'icon.png'),
@@ -669,7 +672,8 @@ function createWindow() {
       sandbox: true,
       webSecurity: true,
       spellcheck: false,
-      webviewTag: true
+      webviewTag: true,
+      backgroundThrottling: true
     }
   });
 
@@ -726,8 +730,7 @@ function createWindow() {
     }
   });
 
-  // Capture all renderer console messages and load failures (supports both
-  // legacy positional args and the modern single event-object signature)
+  // Capture renderer warnings/errors asynchronously without blocking on debug console noise
   mainWindow.webContents.on('console-message', (event, level, message, line, sourceId) => {
     if (event && typeof event === 'object' && event.message !== undefined && message === undefined) {
       level = event.level;
@@ -735,9 +738,10 @@ function createWindow() {
       line = event.lineNumber;
       sourceId = event.sourceId;
     }
+    if (!level || level < 2) return;
     const logLine = `[Renderer Console L${level}]: ${message} (${sourceId}:${line})\n`;
     try {
-      fs.appendFileSync(path.join(app.getPath('userData'), 'renderer-debug.log'), logLine);
+      fs.appendFile(path.join(app.getPath('userData'), 'renderer-debug.log'), logLine, () => {});
     } catch (_) {}
   });
 
@@ -756,14 +760,14 @@ function createWindow() {
   mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
     const logLine = `[Renderer did-fail-load]: ${errorCode} ${errorDescription} URL:${validatedURL}\n`;
     try {
-      fs.appendFileSync(path.join(app.getPath('userData'), 'renderer-debug.log'), logLine);
+      fs.appendFile(path.join(app.getPath('userData'), 'renderer-debug.log'), logLine, () => {});
     } catch (_) {}
   });
 
   mainWindow.webContents.on('render-process-gone', (event, details) => {
     const logLine = `[Renderer gone]: ${JSON.stringify(details)}\n`;
     try {
-      fs.appendFileSync(path.join(app.getPath('userData'), 'renderer-debug.log'), logLine);
+      fs.appendFile(path.join(app.getPath('userData'), 'renderer-debug.log'), logLine, () => {});
     } catch (_) {}
   });
 
@@ -778,7 +782,7 @@ function createWindow() {
     mainWindow.loadFile(prodIndex).catch((err) => {
       const logLine = `[loadFile error]: ${err.stack}\n`;
       try {
-        fs.appendFileSync(path.join(app.getPath('userData'), 'renderer-debug.log'), logLine);
+        fs.appendFile(path.join(app.getPath('userData'), 'renderer-debug.log'), logLine, () => {});
       } catch (_) {}
     });
   }
@@ -844,7 +848,7 @@ function setupIpcHandlers() {
       try {
         return require('../package.json').version;
       } catch (__) {
-        return '1.7.108';
+        return '1.7.109';
       }
     }
   });

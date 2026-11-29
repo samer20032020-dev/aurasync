@@ -25,7 +25,7 @@ function Sep() {
   return <span className="dim opacity-50">·</span>;
 }
 
-export default function DashboardPage({
+export default React.memo(function DashboardPage({
   providers = [],
   stats,
   folders,
@@ -253,4 +253,4 @@ export default function DashboardPage({
       )}
     </div>
   );
-}
+});

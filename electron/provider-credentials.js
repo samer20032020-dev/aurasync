@@ -37,23 +37,36 @@ function candidatePaths() {
 
 let cache = null;
 let cachePath = null;
+let lastLookupAt = 0;
+let version = 1;
 
 function loadAll() {
+  const now = Date.now();
+  if (cache && (now - lastLookupAt < 15000)) {
+    return cache;
+  }
   for (const candidate of candidatePaths()) {
     if (!candidate) continue;
     try {
       if (fs.existsSync(candidate)) {
-        if (cache && cachePath === candidate) return cache;
+        if (cache && cachePath === candidate) {
+          lastLookupAt = now;
+          return cache;
+        }
         const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
         cache = parsed && typeof parsed === 'object' ? parsed : {};
         cachePath = candidate;
+        lastLookupAt = now;
         return cache;
       }
     } catch (err) {
       console.error(`Invalid ${FILE_NAME} at ${candidate}:`, err.message);
     }
   }
-  return {};
+  cache = {};
+  cachePath = null;
+  lastLookupAt = now;
+  return cache;
 }
 
 function get(section) {
@@ -89,7 +102,13 @@ function set(section, value) {
   fs.writeFileSync(p, JSON.stringify(data, null, 2), 'utf8');
   cache = data;
   cachePath = p;
+  lastLookupAt = Date.now();
+  version++;
   return p;
+}
+
+function getVersion() {
+  return version;
 }
 
 function getUserDataPath() {
@@ -101,4 +120,4 @@ function getUserDataPath() {
   return path.join(process.cwd(), FILE_NAME);
 }
 
-module.exports = { get, set, getSourcePath, getUserDataPath, FILE_NAME };
+module.exports = { get, set, getVersion, getSourcePath, getUserDataPath, FILE_NAME };
