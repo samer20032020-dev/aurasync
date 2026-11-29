@@ -45,18 +45,39 @@ console.log(`\n==================================================`);
 console.log(`📱 AuraSync Android Mobile APK Builder v${VERSION} (Code: ${VERSION_CODE})`);
 console.log(`==================================================`);
 
-// 1. Detect Java Home & Tools
+// 1. Detect Java Home & Tools dynamically
 function getJavaTools() {
-  const candidates = [
-    process.env.JAVA_HOME,
-    'C:\\Program Files\\Eclipse Adoptium\\jdk-17.0.20.8-hotspot',
-    'C:\\Program Files\\Java\\jdk-17',
-    'C:\\Program Files\\Java\\jdk-21'
-  ].filter(Boolean);
+  const candidates = [process.env.JAVA_HOME].filter(Boolean);
+
+  try {
+    const whereOut = execSync('where javac', { encoding: 'utf8', windowsHide: true }).trim();
+    for (const line of whereOut.split(/\r?\n/)) {
+      const p = line.trim();
+      if (p) candidates.push(path.dirname(path.dirname(p)));
+    }
+  } catch (_) {}
+
+  const roots = [
+    'C:\\Program Files\\Eclipse Adoptium',
+    'C:\\Program Files\\Java',
+    'C:\\Program Files\\Microsoft',
+    'C:\\Program Files\\Android\\Android Studio',
+    path.join(process.env.USERPROFILE || '', 'Desktop', 'SDN Program', 'tools', 'jdk17'),
+    path.join(process.env.USERPROFILE || '', 'Desktop', 'SDN Program', 'tools')
+  ];
+  for (const r of roots) {
+    if (!fs.existsSync(r)) continue;
+    candidates.push(r);
+    try {
+      for (const entry of fs.readdirSync(r, { withFileTypes: true })) {
+        if (entry.isDirectory()) candidates.push(path.join(r, entry.name));
+      }
+    } catch (_) {}
+  }
 
   let javaHome = null;
   for (const c of candidates) {
-    if (fs.existsSync(path.join(c, 'bin', 'javac.exe'))) {
+    if (c && fs.existsSync(path.join(c, 'bin', 'javac.exe'))) {
       javaHome = c;
       break;
     }
@@ -137,6 +158,7 @@ const ENV = {
 };
 
 // 3. Ensure Release Keystore exists
+const KEYSTORE_PASS = process.env.AURASYNC_KEYSTORE_PASS || 'aurasync123';
 const KS_PATH = path.join(SHORT_ROOT, 'mobile', 'release.keystore');
 if (!fs.existsSync(KS_PATH)) {
   console.log('Generating cryptographic release keystore...');
@@ -148,8 +170,8 @@ if (!fs.existsSync(KS_PATH)) {
     '-keyalg', 'RSA',
     '-keysize', '2048',
     '-validity', '10000',
-    '-storepass', 'aurasync123',
-    '-keypass', 'aurasync123',
+    '-storepass', KEYSTORE_PASS,
+    '-keypass', KEYSTORE_PASS,
     '-dname', 'CN=AuraSync, OU=Mobile, O=AuraSync, L=Global, ST=Cloud, C=US'
   ], { stdio: 'inherit' });
 }
@@ -222,32 +244,29 @@ function copyRecursive(src, dst) {
   }
 }
 copyRecursive(distDir, path.join(STAGING, 'assets', 'www'));
-const credsSrc = path.join(ROOT_DIR, 'credentials.json');
-if (fs.existsSync(credsSrc)) {
-  fs.copyFileSync(credsSrc, path.join(STAGING, 'assets', 'credentials.json'));
-}
 console.log('Injected Vite web app distribution into Android assets/www.');
 
-// 7. Copy Java source files
-const srcJavaDir = path.join(ROOT_DIR, 'mobile', 'android', 'src', 'com', 'aurasync', 'mobile');
-const stagingJavaDir = path.join(STAGING, 'src', 'com', 'aurasync', 'mobile');
-const javaSourceFiles = fs.readdirSync(srcJavaDir)
+// 7. Copy ALL Java source files (MainActivity + AuraSyncFileProvider + any future classes)
+const javaSrcDir = path.join(ROOT_DIR, 'mobile', 'android', 'src', 'com', 'aurasync', 'mobile');
+const javaDstDir = path.join(STAGING, 'src', 'com', 'aurasync', 'mobile');
+const javaFiles = fs.readdirSync(javaSrcDir)
   .filter((f) => f.endsWith('.java'))
   .map((f) => {
-    const dst = path.join(stagingJavaDir, f);
-    fs.copyFileSync(path.join(srcJavaDir, f), dst);
-    return dst;
+    const srcFile = path.join(javaSrcDir, f);
+    const dstFile = path.join(javaDstDir, f);
+    fs.copyFileSync(srcFile, dstFile);
+    return dstFile;
   });
 
-// 8. Compile Java sources with javac
-console.log('Compiling Java native source code with javac...');
+// 8. Compile ALL Java sources with javac
+console.log('Compiling Java native source code with javac...', javaFiles.map((f) => path.basename(f)).join(', '));
 execFileSync(javaTools.javac, [
   '-cp', androidTools.androidJar,
   '-d', path.join(STAGING, 'classes'),
   '-encoding', 'UTF-8',
   '-source', '1.8',
   '-target', '1.8',
-  ...javaSourceFiles
+  ...javaFiles
 ], { stdio: 'inherit', env: ENV });
 
 // 9. Convert compiled .class files to DEX bytecode with d8
@@ -330,9 +349,9 @@ if (fs.existsSync(signedApk)) fs.unlinkSync(signedApk);
 execFileSync('cmd.exe', [
   '/c', androidTools.apksigner, 'sign',
   '--ks', KS_PATH,
-  '--ks-pass', 'pass:aurasync123',
+  '--ks-pass', `pass:${KEYSTORE_PASS}`,
   '--ks-key-alias', 'aurasync',
-  '--key-pass', 'pass:aurasync123',
+  '--key-pass', `pass:${KEYSTORE_PASS}`,
   '--out', signedApk,
   alignedApk
 ], { stdio: 'inherit', env: ENV });

@@ -183,11 +183,22 @@ class BrowserGuardManager {
   isBrowserUnlocked(browserProc) {
     if (!this.unlockedBrowsers || !this.unlockedBrowsers.has(browserProc)) return false;
     const unlockedAt = this.unlockedBrowsers.get(browserProc);
-    // Unlocked sessions stay active while inside the browser.
-    // If left unattended for over 60 minutes, session expires as a safety precaution.
-    const sessionTimeoutMs = 60 * 60 * 1000;
+    const graceMin = this.getGracePeriodMinutes();
+    const sessionTimeoutMs = graceMin > 0 ? graceMin * 60 * 1000 : 60 * 60 * 1000;
     if (Date.now() - unlockedAt > sessionTimeoutMs) {
       this.unlockedBrowsers.delete(browserProc);
+      return false;
+    }
+    return true;
+  }
+
+  isPageUnlocked(sessionKey) {
+    if (!sessionKey || !this.unlockedPagesSession || !this.unlockedPagesSession.has(sessionKey)) return false;
+    const unlockedAt = this.unlockedPagesSession.get(sessionKey);
+    const graceMin = this.getGracePeriodMinutes();
+    const sessionTimeoutMs = graceMin > 0 ? graceMin * 60 * 1000 : 60 * 60 * 1000;
+    if (Date.now() - unlockedAt > sessionTimeoutMs) {
+      this.unlockedPagesSession.delete(sessionKey);
       return false;
     }
     return true;
@@ -400,8 +411,6 @@ class BrowserGuardManager {
         } catch (_) {}
       }
     });
-
-    extensionServer.start();
   }
 
   getKnownBrowsers() {
@@ -552,9 +561,15 @@ class BrowserGuardManager {
       try { clipboard.writeText(extDir); } catch (_) {}
     }
 
-    const extUrl = browserId === 'msedge' ? 'edge://extensions' : 'chrome://extensions';
+    const isFirefox = browserId === 'firefox';
+    const extUrl = isFirefox
+      ? 'about:debugging#/runtime/this-firefox'
+      : browserId === 'msedge'
+      ? 'edge://extensions'
+      : 'chrome://extensions';
+    const launchArgs = isFirefox ? [extUrl] : [`--load-extension=${extDir}`, extUrl];
     try {
-      spawn(target.exePath, [`--load-extension=${extDir}`, extUrl], {
+      spawn(target.exePath, launchArgs, {
         detached: true,
         stdio: 'ignore'
       }).unref();
@@ -759,12 +774,14 @@ public class WinLock {
 
   start() {
     if (process.platform !== 'win32') return;
+    extensionServer.start();
     this.ensureWarmLockWindow();
     this.ensureWatcherRunning();
   }
 
   stop() {
     this.isStopping = true;
+    extensionServer.stop();
     if (this.respawnTimer) {
       clearTimeout(this.respawnTimer);
       this.respawnTimer = null;
@@ -906,11 +923,14 @@ public class WinLock {
       if (this.lockWindow && !this.lockWindow.isDestroyed() && this.lockWindow.isVisible()) {
         this.hideLockDialog();
       }
-      // Instant Lock on Switch / Blur:
-      // The moment focus leaves the protected browser to ANY other app,
-      // invalidate unlocked status immediately so returning requires PIN every single time!
-      if (this.activeForeground && this.unlockedBrowsers) {
-        this.unlockedBrowsers.delete(this.activeForeground);
+      // Lock immediately on focus switch when grace period is 0 minutes; otherwise keep session until grace expiry.
+      if (this.getGracePeriodMinutes() === 0) {
+        if (this.activeForeground && this.unlockedBrowsers) {
+          this.unlockedBrowsers.delete(this.activeForeground);
+        }
+        if (this.unlockedPagesSession) {
+          this.unlockedPagesSession.clear();
+        }
       }
       this.activeForeground = '';
       return;
@@ -920,13 +940,35 @@ public class WinLock {
       return;
     }
 
-    // If switching between two different protected browsers (e.g. Edge to Chrome),
-    // immediately lock the previous one as well!
-    if (this.activeForeground && this.activeForeground !== matchedBrowser && this.unlockedBrowsers) {
+    // If switching between two different protected browsers (e.g. Edge to Chrome) with 0 grace,
+    // invalidate the previous browser session immediately.
+    if (this.getGracePeriodMinutes() === 0 && this.activeForeground && this.activeForeground !== matchedBrowser && this.unlockedBrowsers) {
       this.unlockedBrowsers.delete(this.activeForeground);
     }
 
     this.activeForeground = matchedBrowser;
+    const guardMode = this.getGuardMode();
+    if (guardMode === 'selective') {
+      const cleanTitle = this.cleanPageTitle(rawTitle);
+      if (cleanTitle) {
+        this.recordDetectedPage(cleanTitle, rawTitle, matchedBrowser);
+      }
+      const lockedPage = this.isPageLocked(cleanTitle, rawTitle);
+      if (!lockedPage) {
+        if (this.lockWindow && !this.lockWindow.isDestroyed() && this.lockWindow.isVisible()) {
+          this.hideLockDialog();
+        }
+        return;
+      }
+      const sessionKey = `${matchedBrowser}::${lockedPage.keyword}`;
+      if (this.isPageUnlocked(sessionKey)) {
+        this.unlockedPagesSession.set(sessionKey, Date.now());
+        return;
+      }
+      this.showLockDialog(matchedBrowser, hwnd, lockedPage.name || cleanTitle, sessionKey);
+      return;
+    }
+
     if (this.isBrowserUnlocked(matchedBrowser)) {
       // User is actively browsing inside the unlocked browser: keep session fresh
       this.unlockedBrowsers.set(matchedBrowser, Date.now());

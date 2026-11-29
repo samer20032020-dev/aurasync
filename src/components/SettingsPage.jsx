@@ -217,7 +217,7 @@ export default function SettingsPage({
   providers = [],
   folders = [],
   showToast,
-  appVersion = '1.7.105',
+  appVersion = '1.7.107',
   updateInfo = null,
   isDownloadingUpdate = false,
   updateProgress = null,
@@ -225,7 +225,8 @@ export default function SettingsPage({
   onStartUpdate = null,
   onOpenDisasterRecovery = null
 }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const isRtl = lang === 'ar';
   const [excludeDraft, setExcludeDraft] = useState('');
   const [maxSizeDraft, setMaxSizeDraft] = useState('0');
   const [tab, setTab] = useState('sync'); // Default to sync & speed for instant access
@@ -235,9 +236,7 @@ export default function SettingsPage({
   const hasConnectedCloud = connectedClouds.length > 0;
 
   const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
-  const [showExtremeFormat, setShowExtremeFormat] = useState(false);
   const [showCustomPatterns, setShowCustomPatterns] = useState(false);
-  const [showAdvancedFolders, setShowAdvancedFolders] = useState(false);
 
   // Speed slider state
   const rawConcurrency = String(settings.maxConcurrentUploads || '8');
@@ -403,16 +402,10 @@ export default function SettingsPage({
   };
 
   useEffect(() => {
-    // Check for GitHub updates on mount and keep checking periodically while in Settings
+    // Check once on mount; avoid hammering GitHub API with 30s polling
     if (typeof onCheckUpdates === 'function') {
       onCheckUpdates(false);
     }
-    const updateTimer = setInterval(() => {
-      if (typeof onCheckUpdates === 'function') {
-        onCheckUpdates(false);
-      }
-    }, 30000);
-    return () => clearInterval(updateTimer);
   }, []);
 
   const isMirror = settings.syncMode === 'mirror';
@@ -599,7 +592,7 @@ export default function SettingsPage({
       <div className="page-tabs">
         {[
           { id: 'sync', label: t('settings.tabSync') || 'السرعة والمزامنة', icon: Zap },
-          { id: 'updates', label: 'التحديثات والنظام', icon: Sparkles },
+          { id: 'updates', label: isRtl ? 'التحديثات والنظام' : 'Updates & System', icon: Sparkles },
           { id: 'general', label: t('settings.tabGeneral'), icon: SlidersHorizontal },
           { id: 'clouds', label: t('settings.tabClouds'), icon: Cloud },
           { id: 'advanced', label: t('settings.tabAdvanced'), icon: Wrench }
@@ -863,9 +856,11 @@ export default function SettingsPage({
                   })}
                 </div>
 
-                {/* Size Presets */}
-                <div className="flex items-center justify-between gap-3 pt-2" style={{ borderTop: '1px solid var(--border-color)' }}>
-                  <span className="text-[11px] font-bold text-white">الحد الأقصى لحجم الملف:</span>
+                {/* Size Presets & Custom Size */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2" style={{ borderTop: '1px solid var(--border-color)' }}>
+                  <span className="text-[11px] font-bold text-white">
+                    {isRtl ? 'الحد الأقصى لحجم الملف:' : 'Max file size limit:'}
+                  </span>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {SIZE_PRESETS.map((sz) => {
                       const isSel = String(maxSizeDraft || '0') === sz.val;
@@ -882,7 +877,103 @@ export default function SettingsPage({
                         </button>
                       );
                     })}
+                    <input
+                      type="number"
+                      min="0"
+                      value={maxSizeDraft}
+                      onChange={(e) => setMaxSizeDraft(e.target.value)}
+                      onBlur={commitMaxSize}
+                      onKeyDown={(e) => { if (e.key === 'Enter') commitMaxSize(); }}
+                      placeholder="MB"
+                      className="input !w-20 !py-1 !px-2 text-[11px] font-mono text-center"
+                      title={isRtl ? 'حجم مخصص بالميجابايت (0 = بلا حد)' : 'Custom limit in MB (0 = unlimited)'}
+                    />
                   </div>
+                </div>
+
+                {/* Bandwidth Speed Limit (MB/s) & Reverse Sync Interval */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2" style={{ borderTop: '1px solid var(--border-color)' }}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-white">
+                      {isRtl ? 'سقف سرعة الرفع:' : 'Upload speed limit:'}
+                    </span>
+                    <div className="flex flex-wrap gap-1">
+                      {[
+                        { val: '0', label: isRtl ? 'غير محدود' : 'Unlimited' },
+                        { val: '2', label: '2 MB/s' },
+                        { val: '5', label: '5 MB/s' },
+                        { val: '15', label: '15 MB/s' }
+                      ].map((sp) => (
+                        <button
+                          key={sp.val}
+                          type="button"
+                          onClick={() => onUpdateSetting('uploadSpeedLimitMB', sp.val)}
+                          className={`badge cursor-pointer px-2 py-1 text-[10px] ${
+                            String(settings.uploadSpeedLimitMB || '0') === sp.val ? 'badge-accent' : 'badge-neutral'
+                          }`}
+                        >
+                          {sp.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-white">
+                      {isRtl ? 'فحص المزامنة العكسية:' : 'Reverse sync interval:'}
+                    </span>
+                    <div className="flex flex-wrap gap-1">
+                      {[
+                        { val: '1', label: isRtl ? '1 د' : '1m' },
+                        { val: '2', label: isRtl ? '2 د' : '2m' },
+                        { val: '5', label: isRtl ? '5 د' : '5m' },
+                        { val: '15', label: isRtl ? '15 د' : '15m' }
+                      ].map((iv) => (
+                        <button
+                          key={iv.val}
+                          type="button"
+                          onClick={() => onUpdateSetting('reverseSyncIntervalMin', iv.val)}
+                          className={`badge cursor-pointer px-2 py-1 text-[10px] ${
+                            String(settings.reverseSyncIntervalMin || '2') === iv.val ? 'badge-accent' : 'badge-neutral'
+                          }`}
+                        >
+                          {iv.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Custom Exclusion Patterns */}
+                <div className="pt-2" style={{ borderTop: '1px solid var(--border-color)' }}>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomPatterns((v) => !v)}
+                      className="text-[11px] font-bold accent-text hover:underline cursor-pointer"
+                    >
+                      {showCustomPatterns
+                        ? (isRtl ? 'إخفاء الأنماط المخصصة ▴' : 'Hide custom exclusions ▴')
+                        : (isRtl ? 'تعديل أنماط الاستبعاد المخصصة ▾' : 'Edit custom exclusion patterns ▾')}
+                    </button>
+                  </div>
+                  {showCustomPatterns && (
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={excludeDraft}
+                        onChange={(e) => setExcludeDraft(e.target.value)}
+                        onBlur={commitExclusions}
+                        onKeyDown={(e) => { if (e.key === 'Enter') commitExclusions(); }}
+                        placeholder="node_modules, *.tmp, dist"
+                        className="input flex-1 text-[11px] font-mono"
+                        dir="ltr"
+                      />
+                      <button type="button" onClick={commitExclusions} className="btn btn-primary text-[11px] py-1.5 px-3">
+                        {isRtl ? 'حفظ' : 'Save'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             </Section>
@@ -935,7 +1026,7 @@ export default function SettingsPage({
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span className="text-[13.5px] font-black text-white">
-                          {updateInfo?.updateAvailable && !updateInfo?.isMobileRelease ? `إصدار جديد متاح: v${updateInfo.latestVersion}` : 'أنت تستخدم أحدث إصدار رسمي'}
+                          {updateInfo?.updateAvailable && !updateInfo?.isMobileRelease ? `إصدار جديد متاح للكمبيوتر: v${updateInfo.latestVersion}` : 'أنت تستخدم أحدث إصدار رسمي للكمبيوتر'}
                         </span>
                         <span className="badge badge-accent font-mono text-[10px]">
                           v{appVersion}
@@ -945,7 +1036,7 @@ export default function SettingsPage({
                         {updateInfo?.updateAvailable && !updateInfo?.isMobileRelease
                           ? 'يتضمن هذا الإصدار تحسينات للسرعة وقفل المتصفح الفوري وميزات متطورة.'
                           : updateInfo?.isMobileRelease
-                            ? 'البرنامج محدث بالكامل — التحديث الأخير مخصص لتطبيق الهاتف (Android APK).'
+                            ? 'نسخة الكمبيوتر محدثة بالكامل — التحديث الأخير مخصص لتطبيق الهاتف (Android APK).'
                             : 'تطبيقك محصن ومحدث بأحدث قواعد الحماية والمزامنة السحابية.'}
                       </p>
                     </div>
@@ -1273,12 +1364,20 @@ export default function SettingsPage({
                   />
                 </div>
 
-                {/* Clear Logs & Quit */}
-                <div className="flex items-center justify-between gap-3 pt-2">
-                  <button onClick={onClearLogs} className="btn text-[11.5px]">
-                    <ScrollText className="w-3.5 h-3.5" />
-                    {t('settings.clearLogs')}
-                  </button>
+                {/* Clear Logs, Reset & Quit */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                  <div className="flex items-center gap-2">
+                    <button onClick={onClearLogs} className="btn text-[11.5px]">
+                      <ScrollText className="w-3.5 h-3.5" />
+                      {t('settings.clearLogs')}
+                    </button>
+                    {typeof onResetApp === 'function' && (
+                      <button onClick={onResetApp} className="btn text-[11.5px]">
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        {t('settings.resetTitle') || (isRtl ? 'إعادة ضبط التطبيق' : 'Reset App')}
+                      </button>
+                    )}
+                  </div>
                   <button onClick={onQuitApp} className="btn btn-danger text-[11.5px]">
                     <Power className="w-3.5 h-3.5" />
                     {t('settings.quit')}

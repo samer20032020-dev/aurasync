@@ -7,6 +7,9 @@ const db = require('./database');
 
 class ContextMenuManager {
   getExePath() {
+    if (process.env.PORTABLE_EXECUTABLE_FILE && fs.existsSync(process.env.PORTABLE_EXECUTABLE_FILE)) {
+      return process.env.PORTABLE_EXECUTABLE_FILE;
+    }
     if (app && app.isPackaged) {
       return app.getPath('exe');
     }
@@ -22,10 +25,6 @@ class ContextMenuManager {
         if (fs.existsSync(candidate)) return candidate;
       }
     } catch (_) {}
-
-    if (fs.existsSync('E:\\AuraSync\\AuraSync.exe')) {
-      return 'E:\\AuraSync\\AuraSync.exe';
-    }
 
     const localAppData = process.env.LOCALAPPDATA || '';
     const installedExe = path.join(localAppData, 'Programs', 'AuraSync', 'AuraSync.exe');
@@ -49,8 +48,10 @@ class ContextMenuManager {
     const directIcon = path.join(appDir, 'icon.ico');
     if (fs.existsSync(directIcon)) return directIcon;
 
-    if (fs.existsSync('E:\\AuraSync\\icon.ico')) {
-      return 'E:\\AuraSync\\icon.ico';
+    const exeDir = process.env.PORTABLE_EXECUTABLE_DIR || (app && app.isPackaged ? path.dirname(app.getPath('exe')) : null);
+    if (exeDir) {
+      const besideExe = path.join(exeDir, 'icon.ico');
+      if (fs.existsSync(besideExe)) return besideExe;
     }
 
     const localAppData = process.env.LOCALAPPDATA || '';

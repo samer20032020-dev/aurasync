@@ -6,9 +6,17 @@ dist/
 release/
 releases-archive/
 build-*/
+build-output/
+mobile-build-stage/
+mobile/android/bin/
+test-android/
+temp-*/
+temp_extract_test/
 *.exe
 *.apk
 scratch/
+~$*.pptx
+test_*.pptx
 
 # Secrets & private data
 token.json
@@ -32,12 +40,12 @@ desktop.ini
 Thumbs.db
 .DS_Store
 
-# Editor
+# Editor & Java tooling
 .vscode/
 .idea/
+.settings/
 .classpath
 .project
-bin/
 
 # Swarm worktrees
 .swarm-worktrees/

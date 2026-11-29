@@ -138,10 +138,10 @@ function initTray(mainWindow, onSyncNow) {
       updateTimer = setTimeout(() => {
         updateTimer = null;
         doUpdateContextMenu();
-      }, 600);
+      }, 1200);
     };
 
-    updateContextMenu(true);
+    updateContextMenu(false);
 
     let clickTimer = null;
 

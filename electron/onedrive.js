@@ -226,8 +226,6 @@ class OneDriveService {
     while (nextUrl) {
       const data = await this.graph(nextUrl);
       for (const it of data.value || []) {
-        const itemLower = (it.name || '').toLowerCase();
-        if (itemLower === 'desktop.ini' || itemLower === 'thumbs.db' || itemLower === '.ds_store') continue;
         children.push({
           id: it.id,
           name: it.name,
@@ -345,13 +343,8 @@ class OneDriveService {
     if (!this.isConnected()) throw new Error('OneDrive is not connected');
     if (!fs.existsSync(localPath)) throw new Error(`File does not exist: ${localPath}`);
 
-    const name = fileName || path.basename(localPath);
-    const nameLower = (name || '').toLowerCase();
-    if (nameLower === 'desktop.ini' || nameLower === 'thumbs.db' || nameLower === '.ds_store') {
-      return { driveFileId: null, skipped: true };
-    }
-
     const size = fileSize != null ? fileSize : fs.statSync(localPath).size;
+    const name = fileName || path.basename(localPath);
 
     // Empty file: simple upload
     if (size === 0) {
@@ -576,30 +569,6 @@ class OneDriveService {
     return { id: fileId, trashed: true };
   }
 
-  // Format / wipe all files and folders created by AuraSync in OneDrive down to 0 GB
-  async formatCloud(onProgress = null) {
-    if (!this.isConnected()) throw new Error('OneDrive is not connected');
-    let deletedCount = 0;
-    if (onProgress) onProgress({ current: 1, total: 3, name: 'تحديد مجلد AuraSync...' });
-
-    const rootNames = [ROOT_FOLDER_NAME, LEGACY_ROOT_FOLDER_NAME];
-    for (const name of rootNames) {
-      try {
-        const item = await this.graph(`/me/drive/root:/${encodeURIComponent(name)}`);
-        if (item && item.id) {
-          if (onProgress) onProgress({ current: 2, total: 3, name: `حذف مجلد ${name}...` });
-          await this.trashFile(item.id);
-          deletedCount++;
-        }
-      } catch (_) {}
-    }
-
-    this.rootFolderId = null;
-    this.rootFolderPath = null;
-    if (onProgress) onProgress({ current: 3, total: 3, name: 'تمت الإزالة بنجاح' });
-    return { success: true, deletedCount };
-  }
-
   // Remove every trace of AuraSync from OneDrive (permanently deletes root folders)
   async wipeTraces(onProgress = null) {
     const result = await this.formatCloud(onProgress);
@@ -645,7 +614,10 @@ class OneDriveService {
               res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
               res.end(oauthPage.errorHtml({ message: parsedUrl.query.error_description || error, language: oauthPage.appLanguage() }));
             }
-            reject(new Error(parsedUrl.query.error_description || error));
+            if (!resolved) {
+              resolved = true;
+              reject(new Error(parsedUrl.query.error_description || error));
+            }
             try { server.close(); } catch (_) {}
             return;
           }
@@ -657,7 +629,10 @@ class OneDriveService {
                 res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
                 res.end(oauthPage.errorHtml({ message: 'Invalid OAuth state. Please try again.', language: oauthPage.appLanguage() }));
               }
-              reject(new Error('OAuth state mismatch (possible CSRF)'));
+              if (!resolved) {
+                resolved = true;
+                reject(new Error('OAuth state mismatch (possible CSRF)'));
+              }
               try { server.close(); } catch (_) {}
               return;
             }

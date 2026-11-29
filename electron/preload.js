@@ -36,7 +36,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getFolders: () => ipcRenderer.invoke('folders:get-all'),
   addFolder: (folderPath, name, provider, options) => ipcRenderer.invoke('folders:add', folderPath, name, provider, options),
   checkCloudFolderName: (name, provider) => ipcRenderer.invoke('folders:check-cloud-name', name, provider),
-  getRemoteCloudFolders: (provider) => ipcRenderer.invoke('cloud:get-remote-folders', provider),
+  getRemoteCloudFolders: (provider, forceRefresh = false) => ipcRenderer.invoke('cloud:get-remote-folders', provider, forceRefresh),
   listRemoteFolderFiles: (providerId, folderId) => ipcRenderer.invoke('cloud:list-remote-folder-files', providerId, folderId),
   downloadRemoteFile: (providerId, fileId, defaultName) => ipcRenderer.invoke('cloud:download-remote-file', providerId, fileId, defaultName),
   selectDownloadDir: (defaultName) => ipcRenderer.invoke('cloud:select-download-dir', defaultName),
@@ -122,6 +122,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Vault APIs
   getVaultStatus: () => ipcRenderer.invoke('vault:get-status'),
   setVaultPassword: (password, hint) => ipcRenderer.invoke('vault:set-password', { password, hint }),
+  changeVaultPassword: (oldPassword, newPassword, hint) => ipcRenderer.invoke('vault:change-password', { oldPassword, newPassword, hint }),
   verifyVaultPassword: (password) => ipcRenderer.invoke('vault:verify-password', password),
   unlockVault: (password) => ipcRenderer.invoke('vault:unlock', password),
   lockVault: () => ipcRenderer.invoke('vault:lock'),

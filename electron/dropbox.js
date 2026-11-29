@@ -276,30 +276,6 @@ class DropboxService {
     return target;
   }
 
-  async ensureMobileFolder() {
-    if (this.mobileFolderPath) return this.mobileFolderPath;
-    const MOBILE_NAME = 'aurasync-mobile';
-    const target = `/${MOBILE_NAME}`;
-    try {
-      try {
-        await this.rpc('/files/get_metadata', { path: target });
-        this.mobileFolderPath = target;
-        return this.mobileFolderPath;
-      } catch (_) {
-        await this.rpc('/files/create_folder_v2', { path: target, autorename: false });
-        this.mobileFolderPath = target;
-        return this.mobileFolderPath;
-      }
-    } catch (err) {
-      if (/409/.test(err.message)) {
-        this.mobileFolderPath = target;
-        return this.mobileFolderPath;
-      }
-      console.warn('Dropbox ensureMobileFolder warning:', err.message);
-      return null;
-    }
-  }
-
   async listFolder(folderId = null) {
     const basePath = folderId !== null && folderId !== undefined
       ? folderId
@@ -314,8 +290,6 @@ class DropboxService {
 
     while (true) {
       for (const entry of res.entries || []) {
-        const lowerName = (entry.name || '').toLowerCase();
-        if (lowerName === 'desktop.ini' || lowerName === 'thumbs.db' || lowerName === '.ds_store') continue;
         items.push({
           id: entry.path_display || entry.path_lower,
           name: entry.name,
@@ -355,13 +329,8 @@ class DropboxService {
   }
 
   async uploadFile({ localPath, fileName, parentFolderId, existingDriveFileId, fileSize = null, onProgress = null, throttle = null }) {
-    const resolvedName = fileName || path.basename(localPath);
-    const resolvedNameLower = (resolvedName || '').toLowerCase();
-    if (resolvedNameLower === 'desktop.ini' || resolvedNameLower === 'thumbs.db' || resolvedNameLower === '.ds_store') {
-      return { driveFileId: null, skipped: true };
-    }
     const size = fileSize != null ? fileSize : fs.statSync(localPath).size;
-    const targetPath = existingDriveFileId || `${parentFolderId || ''}/${resolvedName}`;
+    const targetPath = existingDriveFileId || `${parentFolderId || ''}/${fileName}`;
 
     if (size <= SIMPLE_UPLOAD_LIMIT) {
       if (typeof throttle === 'function' && size > 0) {
@@ -501,26 +470,6 @@ class DropboxService {
     return { id: fileId, trashed: true };
   }
 
-  // Format / wipe all files and folders created by AuraSync in Dropbox down to 0 GB
-  async formatCloud(onProgress = null) {
-    if (!this.tokens) throw new Error('Dropbox is not connected');
-    let deletedCount = 0;
-    if (onProgress) onProgress({ current: 1, total: 3, name: 'تحديد مجلد AuraSync...' });
-
-    const rootPaths = [`/${ROOT_FOLDER_NAME}`, `/${LEGACY_ROOT_FOLDER_NAME}`];
-    for (const p of rootPaths) {
-      try {
-        if (onProgress) onProgress({ current: 2, total: 3, name: `حذف ${p}...` });
-        await this.rpc('/files/delete_v2', { path: p });
-        deletedCount++;
-      } catch (_) {}
-    }
-
-    this.rootFolderPath = null;
-    if (onProgress) onProgress({ current: 3, total: 3, name: 'تمت الإزالة بنجاح' });
-    return { success: true, deletedCount };
-  }
-
   // Remove every trace of AuraSync from Dropbox (permanently deletes root folders)
   async wipeTraces(onProgress = null) {
     const result = await this.formatCloud(onProgress);
@@ -572,7 +521,10 @@ class DropboxService {
               res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
               res.end(oauthPage.errorHtml({ message: parsedUrl.query.error_description || error, language: oauthPage.appLanguage() }));
             }
-            reject(new Error(error));
+            if (!resolved) {
+              resolved = true;
+              reject(new Error(error));
+            }
             try { server.close(); } catch (_) {}
             return;
           }
@@ -584,7 +536,10 @@ class DropboxService {
                 res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
                 res.end(oauthPage.errorHtml({ message: 'Invalid OAuth state. Please try again.', language: oauthPage.appLanguage() }));
               }
-              reject(new Error('OAuth state mismatch (possible CSRF)'));
+              if (!resolved) {
+                resolved = true;
+                reject(new Error('OAuth state mismatch (possible CSRF)'));
+              }
               try { server.close(); } catch (_) {}
               return;
             }

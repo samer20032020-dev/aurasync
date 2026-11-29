@@ -97,6 +97,7 @@ export default function MobileAutoBackup({ onShowToast }) {
   const [backupProgress, setBackupProgress] = useState(0);
   const [currentFile, setCurrentFile] = useState('');
   const [isComplete, setIsComplete] = useState(false);
+  const mediaPickerRef = React.useRef(null);
 
   const triggerHaptic = useCallback((ms = 15) => {
     try {
@@ -138,57 +139,52 @@ export default function MobileAutoBackup({ onShowToast }) {
     );
   };
 
-  const backupInputRef = useRef(null);
-
-  const handleBackupFilesSelected = async (e) => {
+  const handleMediaFilesChosen = async (e) => {
     const selected = e.target.files;
     if (!selected || selected.length === 0) return;
 
-    const fileArray = Array.from(selected);
+    const allFiles = Array.from(selected).filter((f) => {
+      if (f.type.startsWith('image/')) return settings.backupPhotos !== false;
+      if (f.type.startsWith('video/')) return settings.backupVideos !== false;
+      if (f.type.startsWith('audio/')) return settings.backupAudio !== false;
+      return true;
+    });
+    if (allFiles.length === 0) {
+      if (e.target) e.target.value = '';
+      if (onShowToast) {
+        onShowToast(isRtl ? 'الملفات المحددة مستبعدة حسب فلاتر النسخ الحالية' : 'Selected files excluded by active media filters', 'warn');
+      }
+      return;
+    }
+
     setIsBackingUp(true);
     setIsComplete(false);
-    setBackupProgress(5);
+    setBackupProgress(2);
+    setCurrentFile(allFiles[0]?.name || '');
 
     try {
-      const result = await mobileEngine.uploadBatch(fileArray, {
-        onProgress: ({ overallPercent, currentFileName }) => {
-          setBackupProgress(overallPercent);
-          setCurrentFile(currentFileName);
-        }
+      await mobileEngine.uploadFilesReal(allFiles, (p) => {
+        setBackupProgress(Math.max(2, p.percent || 0));
+        if (p.currentName) setCurrentFile(p.currentName);
       });
-
-      const successCount = result.successful ? result.successful.length : 0;
-      const failedCount = result.failed ? result.failed.length : 0;
-
       setBackupProgress(100);
-      setIsBackingUp(false);
-      setIsComplete(successCount > 0);
-
-      if (successCount === 0 && failedCount > 0) {
-        const firstError = result.failed[0]?.error || (isRtl ? 'حدث خطأ أثناء النسخ الاحتياطي' : 'Backup failed');
-        setCurrentFile(isRtl ? `⚠️ فشل النسخ: ${firstError}` : `⚠️ Backup failed: ${firstError}`);
-        triggerHaptic(90);
-        if (onShowToast) onShowToast(isRtl ? `⚠️ فشل النسخ: ${firstError}` : `⚠️ Backup failed: ${firstError}`, 'error');
-      } else if (failedCount > 0) {
-        setCurrentFile(isRtl ? `✓ اكتمل النسخ جزئياً (${successCount} نجح، ${failedCount} فشل)` : `✓ Partial backup complete`);
-        triggerHaptic(50);
-        if (onShowToast) onShowToast(isRtl ? `✓ تم رفع ${successCount} ملف (وفشل ${failedCount}) بالسحابة!` : `✓ Backed up ${successCount} (${failedCount} failed)!`, 'warn');
-      } else {
-        setCurrentFile(isRtl ? '✓ اكتمل النسخ بنجاح!' : '✓ Backup complete!');
-        triggerHaptic(50);
-        if (onShowToast) {
-          onShowToast(
-            isRtl
-              ? `✓ تم رفع ${successCount} ملف بنجاح إلى مجلد ${AURASYNC_MOBILE_FOLDER} بالسحابة!`
-              : `✓ Backed up ${successCount} file(s) to ${AURASYNC_MOBILE_FOLDER} in cloud!`,
-            'success'
-          );
-        }
+      setCurrentFile(isRtl ? 'اكتملت العملية بنجاح!' : 'Backup complete!');
+      triggerHaptic(50);
+      setIsComplete(true);
+      if (onShowToast) {
+        onShowToast(
+          isRtl
+            ? `✓ تم رفع ${allFiles.length} ملف إلى مجلد ${AURASYNC_MOBILE_FOLDER} بالسحابة بنجاح!`
+            : `✓ Uploaded ${allFiles.length} media file(s) to ${AURASYNC_MOBILE_FOLDER}!`,
+          'success'
+        );
       }
     } catch (err) {
-      setIsBackingUp(false);
-      if (onShowToast) onShowToast(isRtl ? `فشل النسخ: ${err.message}` : `Backup failed: ${err.message}`, 'error');
+      if (onShowToast) {
+        onShowToast(err.message || (isRtl ? 'فشل النسخ الاحتياطي' : 'Backup upload failed'), 'warn');
+      }
     } finally {
+      setIsBackingUp(false);
       if (e.target) e.target.value = '';
     }
   };
@@ -201,7 +197,7 @@ export default function MobileAutoBackup({ onShowToast }) {
       if (onShowToast) {
         onShowToast(
           isRtl
-            ? '⚠️ يرجى ربط حساب سحابي أولاً من الشاشة الرئيسية لبدء النسخ الاحتياطي التلقائي!'
+            ? '⚠️ يرجى ربط حساب سحابي أولاً من الشاشة الرئيسية لبدء النسخ الاحتياطي!'
             : '⚠️ Please connect a cloud account first from the Home tab!',
           'warn'
         );
@@ -209,20 +205,38 @@ export default function MobileAutoBackup({ onShowToast }) {
       return;
     }
 
-    if (backupInputRef.current) {
-      backupInputRef.current.click();
+    // Honor Wi-Fi only restriction when connection type is known cellular
+    const conn = typeof navigator !== 'undefined' ? (navigator.connection || navigator.mozConnection || navigator.webkitConnection) : null;
+    if (settings.wifiOnly && conn && conn.type === 'cellular') {
+      triggerHaptic(30);
+      if (onShowToast) {
+        onShowToast(
+          isRtl ? '⚠️ خيار Wi-Fi فقط مفعّل — يرجى الاتصال بشبكة Wi-Fi للمتابعة' : '⚠️ Wi-Fi only enabled — connect to Wi-Fi to continue',
+          'warn'
+        );
+      }
+      return;
+    }
+
+    triggerHaptic(30);
+    if (mediaPickerRef.current) {
+      mediaPickerRef.current.click();
     }
   };
 
   return (
     <div>
       <input
-        ref={backupInputRef}
+        ref={mediaPickerRef}
         type="file"
         multiple
-        accept="image/*,video/*,audio/*"
+        accept={[
+          settings.backupPhotos !== false ? 'image/*' : null,
+          settings.backupVideos !== false ? 'video/*' : null,
+          settings.backupAudio !== false ? 'audio/*' : null
+        ].filter(Boolean).join(',') || '*/*'}
         style={{ display: 'none' }}
-        onChange={handleBackupFilesSelected}
+        onChange={handleMediaFilesChosen}
       />
       {/* ── Hero Backup Card ──────────────────────────────────── */}
       <div style={{

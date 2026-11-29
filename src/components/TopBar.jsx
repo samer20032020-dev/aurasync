@@ -16,6 +16,7 @@ const PAGE_KEYS = {
   cloudweb: { title: 'cloudWeb.title', subtitle: 'cloudWeb.subtitle' },
   protection: { title: 'protection.title', subtitle: 'protection.subtitle' },
   activityHub: { title: 'activityHub.title', subtitle: 'activityHub.subtitle' },
+  vault: { title: 'vault.title', subtitle: 'vault.subtitle' },
   settings: { title: 'settings.title', subtitle: 'settings.subtitle' }
 };
 

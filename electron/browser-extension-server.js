@@ -2,6 +2,46 @@
 const http = require('http');
 
 const PORT = 49721;
+const MAX_BODY_BYTES = 64 * 1024;
+const EXTENSION_ORIGIN_RE = /^(chrome-extension|moz-extension|extension|safari-web-extension):\/\/[a-z0-9-]+$/i;
+
+function readJsonBodyLimited(req, maxBytes = MAX_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    let settled = false;
+    req.on('data', (chunk) => {
+      if (settled) return;
+      size += chunk.length;
+      if (size > maxBytes) {
+        settled = true;
+        const err = new Error('Payload too large');
+        err.statusCode = 413;
+        try { req.destroy(); } catch (_) {}
+        reject(err);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (_) {
+        const err = new Error('Invalid JSON');
+        err.statusCode = 400;
+        reject(err);
+      }
+    });
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+  });
+}
 
 class BrowserExtensionServer {
   constructor() {
@@ -10,6 +50,8 @@ class BrowserExtensionServer {
     this.liveTabs = [];
     this.lastTabsUpdate = 0;
     this.lockedDomains = [];
+    this.pinAttemptsWindow = [];
+    this.pinCooldownUntil = 0;
     this.onTabsChangeCallback = null;
     this.verifyPinCallback = null;
     this.onLockoutCallback = null;
@@ -40,15 +82,35 @@ class BrowserExtensionServer {
   start() {
     if (this.server) return;
 
-    this.server = http.createServer((req, res) => {
-      // CORS headers
-      res.setHeader('Access-Control-Allow-Origin', '*');
+    this.server = http.createServer(async (req, res) => {
+      const origin = String(req.headers.origin || '');
+      const secFetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+      const hasExtHeader = req.headers['x-aurasync-ext'] === '1';
+      const isAllowedOrigin = !origin || EXTENSION_ORIGIN_RE.test(origin);
+
+      // Block cross-site / web-origin CSRF & drive-by localhost probes completely
+      if (!isAllowedOrigin || secFetchSite === 'cross-site' || (origin && !EXTENSION_ORIGIN_RE.test(origin))) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'forbidden origin' }));
+        return;
+      }
+
+      if (origin && EXTENSION_ORIGIN_RE.test(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+      }
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-AuraSync-Ext');
 
       if (req.method === 'OPTIONS') {
         res.writeHead(204);
         res.end();
+        return;
+      }
+
+      if (!hasExtHeader) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'extension header required' }));
         return;
       }
 
@@ -73,54 +135,72 @@ class BrowserExtensionServer {
       }
 
       if (req.method === 'POST' && url === '/api/tabs') {
-        let body = '';
-        req.on('data', chunk => { body += chunk; });
-        req.on('end', () => {
-          try {
-            const parsed = JSON.parse(body);
-            if (Array.isArray(parsed.tabs)) {
-              this.liveTabs = parsed.tabs;
-              this.lastTabsUpdate = Date.now();
-              if (this.onTabsChangeCallback) {
-                this.onTabsChangeCallback(this.liveTabs);
-              }
+        try {
+          const parsed = await readJsonBodyLimited(req);
+          if (Array.isArray(parsed.tabs)) {
+            this.liveTabs = parsed.tabs.slice(0, 200).map((t) => ({
+              id: t && typeof t.id === 'number' ? t.id : 0,
+              windowId: t && typeof t.windowId === 'number' ? t.windowId : 0,
+              title: String((t && t.title) || '').slice(0, 300),
+              url: String((t && t.url) || '').slice(0, 1024),
+              domain: String((t && t.domain) || '').slice(0, 255),
+              favIconUrl: String((t && t.favIconUrl) || '').slice(0, 512),
+              active: Boolean(t && t.active)
+            }));
+            this.lastTabsUpdate = Date.now();
+            if (this.onTabsChangeCallback) {
+              this.onTabsChangeCallback(this.liveTabs);
             }
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: true, count: this.liveTabs.length }));
-          } catch (e) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: 'invalid json' }));
           }
-        });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, count: this.liveTabs.length }));
+        } catch (e) {
+          res.writeHead(e.statusCode || 400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: e.message || 'invalid json' }));
+        }
         return;
       }
 
       if (req.method === 'POST' && url === '/api/verify-pin') {
-        let body = '';
-        req.on('data', chunk => { body += chunk; });
-        req.on('end', () => {
-          try {
-            const { pin } = JSON.parse(body);
-            let result = { success: false };
-            if (this.verifyPinCallback) {
-              result = this.verifyPinCallback(pin);
-            }
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(result));
-          } catch (e) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: 'invalid request' }));
+        const now = Date.now();
+        if (now < this.pinCooldownUntil) {
+          res.writeHead(429, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Too many attempts, please wait', cooldown: true }));
+          return;
+        }
+        this.pinAttemptsWindow = this.pinAttemptsWindow.filter((ts) => now - ts < 60000);
+        if (this.pinAttemptsWindow.length >= 10) {
+          this.pinCooldownUntil = now + 60000;
+          res.writeHead(429, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Rate limit exceeded', cooldown: true }));
+          return;
+        }
+
+        try {
+          const parsed = await readJsonBodyLimited(req);
+          const pin = parsed && parsed.pin;
+          let result = { success: false };
+          if (this.verifyPinCallback) {
+            result = this.verifyPinCallback(pin);
           }
-        });
+          if (!result || !result.success) {
+            this.pinAttemptsWindow.push(Date.now());
+          } else {
+            this.pinAttemptsWindow = [];
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(result));
+        } catch (e) {
+          res.writeHead(e.statusCode || 400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: e.message || 'invalid request' }));
+        }
         return;
       }
 
       if (req.method === 'POST' && url === '/api/lockout') {
-        if (this.onLockoutCallback) {
-          this.onLockoutCallback();
-        }
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ locked: true }));
+        // Explicit authenticated lockout trigger from the extension only
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'direct lockout disabled via HTTP' }));
         return;
       }
 

@@ -276,7 +276,7 @@ function applyDatabaseSchema(targetDb) {
   try { targetDb.run('ALTER TABLE folders ADD COLUMN mirror_providers TEXT DEFAULT NULL'); } catch (_) {}
   try { targetDb.run('ALTER TABLE folders ADD COLUMN clean_mirror INTEGER DEFAULT 0'); } catch (_) {}
   try { targetDb.run('ALTER TABLE folders ADD COLUMN reverse_sync INTEGER DEFAULT 1'); } catch (_) {}
-  try { targetDb.run('UPDATE folders SET reverse_sync = 1 WHERE reverse_sync = 0 OR reverse_sync IS NULL'); } catch (_) {}
+  try { targetDb.run('UPDATE folders SET reverse_sync = 1 WHERE reverse_sync IS NULL'); } catch (_) {}
 
   // Metrics (lifetime + daily counters for the statistics page)
   targetDb.run(`
@@ -461,7 +461,7 @@ async function initDatabase() {
 }
 
 // Helper: run a query and return all rows as array of objects
-function allRows(sql, params = []) {
+function allRows(sql, params = [], retryCount = 0) {
   if (!db) return [];
   try {
     const stmt = db.prepare(sql);
@@ -476,17 +476,17 @@ function allRows(sql, params = []) {
       stmt.free();
     }
   } catch (err) {
-    if (isCorruptionError(err)) {
+    if (isCorruptionError(err) && retryCount < 1) {
       console.warn('[Database] Corruption detected in allRows. Self-healing database...', err.message);
       recoverRuntimeDb();
-      return allRows(sql, params);
+      return allRows(sql, params, retryCount + 1);
     }
     throw err;
   }
 }
 
 // Helper: run a query and return first row as object or undefined
-function getRow(sql, params = []) {
+function getRow(sql, params = [], retryCount = 0) {
   if (!db) return undefined;
   try {
     const stmt = db.prepare(sql);
@@ -501,10 +501,10 @@ function getRow(sql, params = []) {
       stmt.free();
     }
   } catch (err) {
-    if (isCorruptionError(err)) {
+    if (isCorruptionError(err) && retryCount < 1) {
       console.warn('[Database] Corruption detected in getRow. Self-healing database...', err.message);
       recoverRuntimeDb();
-      return getRow(sql, params);
+      return getRow(sql, params, retryCount + 1);
     }
     throw err;
   }
@@ -660,14 +660,14 @@ function upsertFile({ localPath, relativePath, folderId, lastModified, fileSize,
 }
 
 function upsertFilesBatch(items) {
-  if (!items || items.length === 0) return;
+  if (!items || items.length === 0 || !db) return;
   try {
-    runSql('BEGIN TRANSACTION;');
+    db.run('BEGIN TRANSACTION;');
     for (const item of items) {
       const norm = path.normalize(item.localPath);
-      const isExisting = item.isExisting !== undefined ? item.isExisting : (getFileByPath(norm) !== null);
+      const isExisting = item.isExisting !== undefined ? item.isExisting : Boolean(getFileByPath(norm));
       if (isExisting) {
-        runSql(`
+        db.run(`
           UPDATE files 
           SET 
             relative_path = ?,
@@ -682,15 +682,19 @@ function upsertFilesBatch(items) {
           WHERE local_path = ? COLLATE NOCASE
         `, [item.relativePath, item.folderId, item.lastModified, item.fileSize, item.fileHash || null, item.status || 'pending', norm]);
       } else {
-        runSql(`
+        db.run(`
           INSERT INTO files (local_path, relative_path, folder_id, last_modified, file_size, file_hash, status, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
         `, [norm, item.relativePath, item.folderId, item.lastModified, item.fileSize, item.fileHash || null, item.status || 'pending']);
       }
     }
-    runSql('COMMIT;');
+    db.run('COMMIT;');
+    scheduleSave();
   } catch (err) {
-    try { runSql('ROLLBACK;'); } catch (_) {}
+    try { db.run('ROLLBACK;'); } catch (_) {}
+    if (isCorruptionError(err)) {
+      recoverRuntimeDb();
+    }
     throw err;
   }
 }
@@ -1374,10 +1378,22 @@ function addVaultItem(item) {
   return row ? getVaultItemById(row.id) : null;
 }
 
+const ALLOWED_VAULT_FIELDS = new Set([
+  'file_name',
+  'original_path',
+  'current_path',
+  'mode',
+  'file_size',
+  'file_type',
+  'notes',
+  'is_folder'
+]);
+
 function updateVaultItem(id, updates = {}) {
   const fields = [];
   const params = [];
   for (const [k, v] of Object.entries(updates)) {
+    if (!ALLOWED_VAULT_FIELDS.has(k)) continue;
     fields.push(`${k} = ?`);
     params.push(v);
   }

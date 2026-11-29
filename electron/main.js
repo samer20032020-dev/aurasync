@@ -208,7 +208,7 @@ function ensureAutoStartMinimized() {
     } catch (err) {
       logStartup(`[Process ${process.pid}] Auto-start repair skipped: ${err.message}`);
     }
-  }, 1000);
+  }, 3800);
 }
 
 function pickDefaultProviderId() {
@@ -660,7 +660,7 @@ function createWindow() {
     frame: false,
     hasShadow: true,
     icon: path.join(__dirname, '..', 'icon.png'),
-    show: !startMinimized,
+    show: false,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -713,8 +713,8 @@ function createWindow() {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send(channel, data);
     }
-    // Rebuilding the tray menu runs a DB query — skip high-frequency progress events
-    if (trayManager && channel !== 'file:progress' && channel !== 'transfer:progress') {
+    // Rebuilding the tray menu runs a DB query — skip high-frequency progress/log events
+    if (trayManager && channel !== 'file:progress' && channel !== 'transfer:progress' && channel !== 'activity:new-log') {
       trayManager.updateContextMenu();
     }
   };
@@ -741,8 +741,12 @@ function createWindow() {
     } catch (_) {}
   });
 
+  let lastFocusReverseSync = Date.now();
   mainWindow.on('focus', () => {
     try {
+      const now = Date.now();
+      if (now - lastFocusReverseSync < 60000) return;
+      lastFocusReverseSync = now;
       if (syncEngine && typeof syncEngine.reverseSyncAll === 'function') {
         syncEngine.reverseSyncAll().catch(() => {});
       }
@@ -779,10 +783,17 @@ function createWindow() {
     });
   }
 
-  logStartup(`[Process ${process.pid}] Calling mainWindow.show() and focus()...`);
   if (!startMinimized) {
-    mainWindow.show();
-    mainWindow.focus();
+    let windowShown = false;
+    const revealWindow = () => {
+      if (windowShown || !mainWindow || mainWindow.isDestroyed()) return;
+      windowShown = true;
+      logStartup(`[Process ${process.pid}] Showing mainWindow cleanly after ready-to-show.`);
+      mainWindow.show();
+      mainWindow.focus();
+    };
+    mainWindow.once('ready-to-show', revealWindow);
+    setTimeout(revealWindow, 1200);
   } else {
     logStartup(`[Process ${process.pid}] Started minimized to tray (--minimized).`);
   }
@@ -830,7 +841,11 @@ function setupIpcHandlers() {
     try {
       return app.getVersion();
     } catch (_) {
-      return '1.7.104';
+      try {
+        return require('../package.json').version;
+      } catch (__) {
+        return '1.7.107';
+      }
     }
   });
 
@@ -896,6 +911,7 @@ function setupIpcHandlers() {
         db.setFolderReverseSync(folder.id, 1);
         folder.reverse_sync = 1;
       }
+      syncEngine._remoteFoldersCache = null;
       folderDecorator.decorateFolder(folder.path);
       syncEngine.watchFolder(folder);
       syncEngine.scanAndSyncFolder(folder.id).catch(() => {});
@@ -911,8 +927,8 @@ function setupIpcHandlers() {
   });
 
   // Multi-Device Smart Cloud Catalog IPCs (Zero local disk usage until linked)
-  ipcMain.handle('cloud:get-remote-folders', async (event, provider = null) => {
-    return syncEngine.getRemoteCloudFolders(provider);
+  ipcMain.handle('cloud:get-remote-folders', async (event, provider = null, forceRefresh = false) => {
+    return syncEngine.getRemoteCloudFolders(provider, forceRefresh);
   });
 
   ipcMain.handle('cloud:list-remote-folder-files', async (event, providerId, folderId) => {
@@ -1596,9 +1612,12 @@ function setupIpcHandlers() {
         const { execFileSync } = require('child_process');
         const RUN = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
         if (enable) {
+          const targetExe = (process.env.PORTABLE_EXECUTABLE_FILE && fs.existsSync(process.env.PORTABLE_EXECUTABLE_FILE))
+            ? process.env.PORTABLE_EXECUTABLE_FILE
+            : process.execPath;
           execFileSync('reg', [
             'add', RUN, '/v', 'AuraSync', '/t', 'REG_SZ',
-            '/d', `"${process.execPath}" --minimized`, '/f'
+            '/d', `"${targetExe}" --minimized`, '/f'
           ], { windowsHide: true });
           try {
             execFileSync('reg', ['delete', RUN, '/v', 'electron.app.AuraSync', '/f'], { windowsHide: true });
@@ -1763,6 +1782,10 @@ function setupIpcHandlers() {
     return vaultManager.setPassword(password, hint);
   });
 
+  ipcMain.handle('vault:change-password', async (event, { oldPassword, newPassword, hint }) => {
+    return vaultManager.changePassword(oldPassword, newPassword, hint);
+  });
+
   ipcMain.handle('vault:verify-password', async (event, password) => {
     return vaultManager.verifyPassword(password);
   });
@@ -1821,22 +1844,27 @@ function setupIpcHandlers() {
   ipcMain.handle('vault:launch-item', async (event, { id, password }) => {
     const item = db.getVaultItemById(id);
     if (!item) throw new Error('العنصر غير موجود');
-    // Already temporarily open → just reveal it, never double-decrypt.
+    // Already temporarily open → reveal active sandbox session copy, never double-decrypt.
     if (vaultManager.isTempOpen(id)) {
       const entry = vaultManager.getTempOpenList().find((e) => String(e.itemId) === String(id));
-      if (entry && fs.existsSync(entry.originalPath)) {
-        shell.openPath(entry.originalPath);
-        return { success: true, restoredPath: entry.originalPath, tempOpen: true };
+      const openTarget = entry && (entry.sessionPath || entry.originalPath);
+      if (openTarget && fs.existsSync(openTarget)) {
+        shell.openPath(openTarget);
+        return { success: true, restoredPath: openTarget, tempOpen: true };
       }
     }
-    const res = await vaultManager.restoreItem(id, password);
-    if (res && res.restoredPath && fs.existsSync(res.restoredPath)) {
-      shell.openPath(res.restoredPath);
+    if (item.mode === 'hide') {
+      if (item.current_path && fs.existsSync(item.current_path)) {
+        shell.openPath(item.current_path);
+        return { success: true, restoredPath: item.current_path, isFolder: Boolean(item.is_folder) };
+      }
+      throw new Error('المسار المخفي غير موجود على القرص');
     }
+    const res = await vaultManager.unlockAndLaunch(item.current_path, password, true);
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('vault:updated');
     }
-    return { success: true, restoredPath: res.restoredPath, isFolder: res.isFolder };
+    return res;
   });
 
   ipcMain.handle('vault:get-unlock-file-info', async (event, filePath) => {
@@ -2663,7 +2691,7 @@ app.whenReady().then(async () => {
     console.error('Tray init error:', e.message);
   }
 
-  // 5. Ensure all monitored folders have the AuraSync badge and halo in Windows Explorer (deferred & non-blocking)
+  // 5. Defer non-critical OS shell & cloud startup work so Chromium/React stays 100% responsive on launch
   setTimeout(() => {
     try {
       const folders = db.getFolders();
@@ -2671,34 +2699,45 @@ app.whenReady().then(async () => {
     } catch (e) {
       console.error('Folder decorator init error:', e.message);
     }
-  }, 1200);
+  }, 5000);
 
   // Handle CLI / Windows Explorer arguments (Vault actions or folder sync)
   handleCliArgs(process.argv);
 
-  // Deactivate and clean up Windows Explorer vault context menu
-  try {
-    contextMenu.cleanLegacyVaultKeys();
-    contextMenu.unregister().catch(() => {});
-    db.setSetting('context_menu_enabled', 'false');
-  } catch (_) {}
+  // Clean legacy vault keys once in background and ensure saved context menu preference without blocking launch
+  setTimeout(() => {
+    try {
+      if (db.getSetting('legacy_vault_keys_cleaned', 'false') !== 'true') {
+        contextMenu.cleanLegacyVaultKeys();
+        db.setSetting('legacy_vault_keys_cleaned', 'true');
+      }
+      const ctxEnabled = db.getSetting('context_menu_enabled', 'false') === 'true';
+      if (ctxEnabled && !contextMenu.isRegistered()) {
+        contextMenu.register().catch(() => {});
+      }
+    } catch (_) {}
+  }, 4500);
 
-  // 6. Initialize cloud providers in background (non-blocking)
+  // 6. Initialize cloud providers in background after initial UI paint (non-blocking)
   try {
     cloudProviders.initAccounts(app.getPath('userData'));
   } catch (e) {
     console.error('Account manager init error:', e.message);
   }
-  cloudProviders.initializeAll().then((results) => {
-    syncEngine.start();
-  }).catch((e) => {
-    console.error('Cloud providers init error:', e.message);
-    syncEngine.start();
-  });
+  setTimeout(() => {
+    cloudProviders.initializeAll().then(() => {
+      syncEngine.start();
+    }).catch((e) => {
+      console.error('Cloud providers init error:', e.message);
+      syncEngine.start();
+    });
+  }, 400);
 
-  // 7. Start Browser Guard if enabled
+  // 7. Start Browser Guard only when explicitly enabled
   try {
-    browserGuard.start();
+    if (browserGuard.isEnabled()) {
+      browserGuard.start();
+    }
   } catch (e) {
     console.error('Browser guard start error:', e.message);
   }

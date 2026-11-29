@@ -227,14 +227,14 @@ class DisasterRecoveryEngine {
 
           if (existing && typeof provider.uploadFile === 'function') {
             await provider.uploadFile({
-              filePath: tmpPath,
+              localPath: tmpPath,
               fileName: MANIFEST_FILE_NAME,
               parentFolderId: rootId,
               existingDriveFileId: existing.id
             });
           } else if (typeof provider.uploadFile === 'function') {
             await provider.uploadFile({
-              filePath: tmpPath,
+              localPath: tmpPath,
               fileName: MANIFEST_FILE_NAME,
               parentFolderId: rootId
             });

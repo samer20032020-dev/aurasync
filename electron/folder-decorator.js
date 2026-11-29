@@ -1,7 +1,13 @@
 const fs = require('fs');
 const path = require('path');
 const { app } = require('electron');
-const { exec } = require('child_process');
+const { exec, execFileSync } = require('child_process');
+
+function runAttribSync(args) {
+  try {
+    execFileSync('attrib', args, { windowsHide: true, timeout: 3000 });
+  } catch (_) {}
+}
 
 class FolderDecorator {
   constructor() {
@@ -130,7 +136,7 @@ class FolderDecorator {
           }
         } catch (_) {}
 
-        exec(`attrib -h -s -r "${iniPath}"`, { windowsHide: true }, () => {});
+        runAttribSync(['-h', '-s', '-r', iniPath]);
       }
 
       // Preserve existing custom game/app icon, otherwise use the yellow folder with blue contour line
@@ -149,9 +155,9 @@ class FolderDecorator {
 
       fs.writeFileSync(iniPath, iniContent, { encoding: 'utf8' });
 
-      // In Windows, desktop.ini MUST be +h +s, and folder MUST be +r (async)
-      exec(`attrib +h +s "${iniPath}"`, { windowsHide: true }, () => {});
-      exec(`attrib +r "${folderPath}"`, { windowsHide: true }, () => {});
+      // In Windows, desktop.ini MUST be +h +s, and folder MUST be +r
+      runAttribSync(['+h', '+s', iniPath]);
+      runAttribSync(['+r', folderPath]);
 
       this.notifyWindowsShell(folderPath);
       return true;
@@ -168,7 +174,7 @@ class FolderDecorator {
     try {
       const iniPath = path.join(folderPath, 'desktop.ini');
       if (fs.existsSync(iniPath)) {
-        exec(`attrib -h -s -r "${iniPath}"`, { windowsHide: true }, () => {});
+        runAttribSync(['-h', '-s', '-r', iniPath]);
 
         let content = '';
         try { content = fs.readFileSync(iniPath, 'utf8'); } catch (_) {}
@@ -180,7 +186,7 @@ class FolderDecorator {
         if (customIcon && !customIsOurs) {
           // The user had a custom folder icon before AuraSync: restore just it
           fs.writeFileSync(iniPath, `[.ShellClassInfo]\r\nIconResource=${customIcon.trim()}\r\n`, { encoding: 'utf8' });
-          exec(`attrib +h +s "${iniPath}"`, { windowsHide: true }, () => {});
+          runAttribSync(['+h', '+s', iniPath]);
         } else if (hasOurMarker) {
           try { fs.unlinkSync(iniPath); } catch (_) {}
         }
@@ -199,11 +205,24 @@ class FolderDecorator {
 
   decorateAll(folders) {
     if (!Array.isArray(folders)) return;
-    for (const f of folders) {
-      if (f.path && fs.existsSync(f.path)) {
-        this.decorateFolder(f.path);
+    const validFolders = folders.filter((f) => f && f.path && fs.existsSync(f.path));
+    if (validFolders.length === 0) return;
+
+    // Spread folder decoration across event-loop turns so initial UI/IPC stays responsive
+    let idx = 0;
+    const step = () => {
+      if (idx >= validFolders.length) return;
+      const folder = validFolders[idx++];
+      try {
+        if (folder.path && fs.existsSync(folder.path)) {
+          this.decorateFolder(folder.path);
+        }
+      } catch (_) {}
+      if (idx < validFolders.length) {
+        setTimeout(step, 80);
       }
-    }
+    };
+    setImmediate(step);
   }
 }
 

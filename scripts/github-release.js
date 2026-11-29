@@ -38,6 +38,17 @@ function getGhPath() {
 
 const GH_BIN = getGhPath();
 
+function getGitHubRepoSlug() {
+  try {
+    const gitCfg = fs.readFileSync(path.join(ROOT, '.git', 'config'), 'utf8');
+    const m = gitCfg.match(/url\s*=\s*.*github\.com[:/]([^\s]+?)(?:\.git)?\s*$/im);
+    if (m && m[1]) return m[1].trim();
+  } catch (_) {}
+  return 'samer20032020-dev/aurasync';
+}
+
+const GH_REPO = getGitHubRepoSlug();
+
 // Check if GH is logged in
 function checkGhAuth() {
   try {
@@ -141,28 +152,10 @@ async function publishVersion(version, isHistorical = false) {
           } catch (_) {}
         }
 
-        if (isApk) {
-          const namesToStage = [`AuraSync-v${mobileVer}.apk`, 'AuraSync.apk'];
-          for (const targetName of namesToStage) {
-            if (!seenNames.has(targetName)) {
-              seenNames.add(targetName);
-              let actualUploadPath = f;
-              if (path.basename(f) !== targetName) {
-                const staged = path.join(RELEASE_DIR, targetName);
-                try {
-                  fs.copyFileSync(f, staged);
-                  actualUploadPath = staged;
-                } catch (_) {}
-              }
-              assetsToUpload.push({ path: actualUploadPath, name: targetName, originalPath: f, sizeMB: (stat.size / 1024 / 1024).toFixed(1) });
-            }
-          }
-          continue;
-        }
-
         let uploadName = path.basename(f);
         if (uploadName === 'AuraSync-Setup.exe') uploadName = `AuraSync-Setup-v${version}.exe`;
         if (uploadName === 'AuraSync-Portable.exe') uploadName = `AuraSync-Portable-v${version}.exe`;
+        if (uploadName === 'AuraSync.apk') uploadName = `AuraSync-v${mobileVer}.apk`;
 
         if (!seenNames.has(uploadName)) {
           seenNames.add(uploadName);
@@ -189,10 +182,15 @@ async function publishVersion(version, isHistorical = false) {
   console.log(`Found ${assetsToUpload.length} executable asset(s) for ${tag}:`);
   assetsToUpload.forEach((a) => console.log(`  - ${a.name} (${a.sizeMB} MB)`));
 
+  const cleanupNotesAndScratch = () => {
+    try { if (fs.existsSync(notesFile)) fs.unlinkSync(notesFile); } catch (_) {}
+    try { fs.rmdirSync(path.join(ROOT, 'scratch')); } catch (_) {}
+  };
+
   // Check if release already exists on GitHub
   let releaseExists = false;
   try {
-    execFileSync(GH_BIN, ['release', 'view', tag], { encoding: 'utf8', windowsHide: true });
+    execFileSync(GH_BIN, ['release', 'view', tag, '--repo', GH_REPO], { encoding: 'utf8', windowsHide: true });
     releaseExists = true;
     console.log(`Release ${tag} already exists on GitHub. Uploading/updating assets...`);
   } catch (_) {
@@ -205,6 +203,8 @@ async function publishVersion(version, isHistorical = false) {
       'release',
       'create',
       tag,
+      '--repo', GH_REPO,
+      '--target', 'main',
       '--title', `AuraSync ${tag}`,
       '--notes-file', notesFile
     ];
@@ -215,19 +215,26 @@ async function publishVersion(version, isHistorical = false) {
       execFileSync(GH_BIN, args, { stdio: 'inherit', windowsHide: true });
       console.log(`✅ Successfully published release ${tag} to GitHub!`);
     } catch (err) {
+      cleanupNotesAndScratch();
       console.error(`❌ Failed to create release ${tag}:`, err.message);
       return false;
     }
   } else {
     // Upload/clobber assets into existing release
+    let allUploaded = true;
     for (const a of assetsToUpload) {
       console.log(`Uploading asset ${a.name} to ${tag}...`);
       try {
-        execFileSync(GH_BIN, ['release', 'upload', tag, a.path, '--clobber'], { stdio: 'inherit', windowsHide: true });
+        execFileSync(GH_BIN, ['release', 'upload', tag, a.path, '--repo', GH_REPO, '--clobber'], { stdio: 'inherit', windowsHide: true });
         console.log(`✅ Uploaded ${a.name}`);
       } catch (err) {
+        allUploaded = false;
         console.error(`⚠️ Failed to upload ${a.name}:`, err.message);
       }
+    }
+    if (!allUploaded) {
+      cleanupNotesAndScratch();
+      return false;
     }
   }
 
@@ -251,8 +258,7 @@ async function publishVersion(version, isHistorical = false) {
   }
 
   // Cleanup scratch notes
-  try { if (fs.existsSync(notesFile)) fs.unlinkSync(notesFile); } catch (_) {}
-  try { fs.rmdirSync(path.join(ROOT, 'scratch')); } catch (_) {}
+  cleanupNotesAndScratch();
   return true;
 }
 
@@ -307,14 +313,17 @@ async function main() {
   } else if (arg === '--mobile' || arg === '--mobile-only') {
     const mobileVer = PKG.mobileVersion || '1.0.8';
     console.log(`📱 Publishing ONLY Mobile Release v${mobileVer}...`);
-    await publishVersion(mobileVer, false);
+    const ok = await publishVersion(mobileVer, false);
+    if (!ok) process.exit(1);
     console.log('\n🎉 Mobile release published to GitHub Releases!');
   } else if (arg === '--desktop' || arg === '--desktop-only') {
     console.log(`💻 Publishing ONLY Desktop Release v${CURRENT_VERSION}...`);
-    await publishVersion(CURRENT_VERSION, false);
+    const ok = await publishVersion(CURRENT_VERSION, false);
+    if (!ok) process.exit(1);
     console.log('\n🎉 Desktop release published to GitHub Releases!');
   } else if (arg && /^\d+\.\d+\.\d+$/.test(arg)) {
-    await publishVersion(arg, arg !== CURRENT_VERSION);
+    const ok = await publishVersion(arg, arg !== CURRENT_VERSION);
+    if (!ok) process.exit(1);
   } else {
     // Publish current version + any pending historical versions
     const allVersions = discoverVersions();
@@ -324,7 +333,8 @@ async function main() {
       }
     }
     // Publish current version
-    await publishVersion(CURRENT_VERSION, false);
+    const ok = await publishVersion(CURRENT_VERSION, false);
+    if (!ok) process.exit(1);
   }
 }
 

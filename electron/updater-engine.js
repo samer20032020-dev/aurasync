@@ -1,18 +1,40 @@
 'use strict';
 
 const https = require('https');
-const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { app, shell } = require('electron');
 const { spawn } = require('child_process');
 
 const REPO_OWNER = 'samer20032020-dev';
 const REPO_NAME = 'aurasync';
+const ALLOWED_GITHUB_HOSTS = /^(github\.com|api\.github\.com|codeload\.github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com|github-releases\.githubusercontent\.com)$/i;
+
+function getFallbackAppVersion() {
+  try {
+    return require('../package.json').version;
+  } catch (_) {
+    return '0.0.0';
+  }
+}
+
+function assertTrustedHttpsUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || ''));
+  } catch (_) {
+    throw new Error('Invalid download URL');
+  }
+  if (parsed.protocol !== 'https:' || !ALLOWED_GITHUB_HOSTS.test(parsed.hostname)) {
+    throw new Error(`Untrusted update URL host: ${parsed.hostname || parsed.protocol}`);
+  }
+  return parsed.toString();
+}
 
 class UpdaterEngine {
   constructor() {
-    this.currentVersion = app ? app.getVersion() : '1.7.77';
+    this.currentVersion = app ? app.getVersion() : getFallbackAppVersion();
     this.isChecking = false;
     this.isDownloading = false;
     this.lastCheckResult = null;
@@ -110,7 +132,7 @@ class UpdaterEngine {
 
       const latestTag = release.tag_name || release.name || '';
       const cleanLatest = latestTag.replace(/^v/i, '').trim();
-      const current = (this.currentVersion || (app ? app.getVersion() : '1.7.77')).replace(/^v/i, '').trim();
+      const current = (this.currentVersion || (app ? app.getVersion() : getFallbackAppVersion())).replace(/^v/i, '').trim();
 
       const releaseName = String(release.name || '').toLowerCase();
       const releaseBody = String(release.body || '').toLowerCase();
@@ -148,6 +170,8 @@ class UpdaterEngine {
         htmlUrl: release.html_url || '',
         downloadUrl: installerAsset ? installerAsset.browser_download_url : null,
         assetName: installerAsset ? installerAsset.name : null,
+        assetSize: installerAsset ? installerAsset.size : null,
+        assetDigest: installerAsset ? installerAsset.digest || null : null,
         assetSizeMB: installerAsset ? (installerAsset.size / 1024 / 1024).toFixed(1) : null
       };
       return this.lastCheckResult;
@@ -170,14 +194,31 @@ class UpdaterEngine {
     if (this.isDownloading) throw new Error('Download already in progress');
     if (!downloadUrl) throw new Error('No download URL provided');
 
+    const safeInitialUrl = assertTrustedHttpsUrl(downloadUrl);
+    const expectedSha256 =
+      this.lastCheckResult &&
+      this.lastCheckResult.downloadUrl === downloadUrl &&
+      typeof this.lastCheckResult.assetDigest === 'string' &&
+      this.lastCheckResult.assetDigest.startsWith('sha256:')
+        ? this.lastCheckResult.assetDigest.slice('sha256:'.length).trim().toLowerCase()
+        : null;
+    const expectedSize =
+      this.lastCheckResult && this.lastCheckResult.downloadUrl === downloadUrl
+        ? Number(this.lastCheckResult.assetSize || 0)
+        : 0;
+
     this.isDownloading = true;
 
     return new Promise((resolve, reject) => {
       const tempDir = app ? app.getPath('temp') : (process.env.TEMP || process.env.TMP || '.');
       const targetPath = path.join(tempDir, `AuraSync-Update-Setup-${Date.now()}.exe`);
       const fileStream = fs.createWriteStream(targetPath);
+      const hasher = crypto.createHash('sha256');
+      let settled = false;
 
       const cleanupAndFail = (err) => {
+        if (settled) return;
+        settled = true;
         this.isDownloading = false;
         try { fileStream.destroy(); } catch (_) {}
         try { if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath); } catch (_) {}
@@ -188,27 +229,42 @@ class UpdaterEngine {
         cleanupAndFail(err);
       });
 
-      const downloadFile = (fileUrl) => {
-        const client = fileUrl.startsWith('https') ? https : http;
-        client.get(fileUrl, {
+      const downloadFile = (fileUrl, redirectDepth = 0) => {
+        if (redirectDepth > 8) {
+          return cleanupAndFail(new Error('Too many redirects while downloading update'));
+        }
+        let verifiedUrl;
+        try {
+          verifiedUrl = assertTrustedHttpsUrl(fileUrl);
+        } catch (urlErr) {
+          return cleanupAndFail(urlErr);
+        }
+
+        https.get(verifiedUrl, {
           headers: {
             'User-Agent': 'AuraSync-Desktop-App'
           }
         }, (res) => {
           if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-            return downloadFile(res.headers.location);
+            res.resume();
+            return downloadFile(res.headers.location, redirectDepth + 1);
           }
           if (res.statusCode !== 200) {
+            res.resume();
             return cleanupAndFail(new Error(`Failed to download update: HTTP ${res.statusCode}`));
           }
 
-          const totalBytes = parseInt(res.headers['content-length'], 10) || 0;
+          const totalBytes = parseInt(res.headers['content-length'], 10) || expectedSize || 0;
           let downloadedBytes = 0;
-          let startTime = Date.now();
+          const startTime = Date.now();
 
           res.on('data', (chunk) => {
             downloadedBytes += chunk.length;
-            fileStream.write(chunk);
+            hasher.update(chunk);
+            if (!fileStream.write(chunk)) {
+              res.pause();
+              fileStream.once('drain', () => res.resume());
+            }
             if (totalBytes > 0 && typeof onProgress === 'function') {
               const percent = Math.min(100, Math.round((downloadedBytes / totalBytes) * 100));
               const elapsedSec = (Date.now() - startTime) / 1000 || 1;
@@ -222,42 +278,58 @@ class UpdaterEngine {
             }
           });
 
+          res.on('error', cleanupAndFail);
+
           res.on('end', () => {
-            // CRITICAL ARCHITECTURAL FIX: Listen for 'close', NOT 'end' callback.
-            // On Windows NT, the file descriptor lock is only released when the stream fires 'close'.
-            fileStream.on('close', async () => {
+            fileStream.once('close', async () => {
               this.isDownloading = false;
               console.log(`[UpdaterEngine] Update downloaded and file descriptor closed: ${targetPath}`);
 
-              // Verify file size integrity
+              // Verify file size, PE header magic bytes ('MZ'), and SHA-256 digest when provided
               try {
                 const stat = fs.statSync(targetPath);
                 if (stat.size < 1024 * 1024) {
                   throw new Error(`Downloaded installer size too small (${stat.size} bytes)`);
                 }
+                if (expectedSize > 0 && stat.size !== expectedSize) {
+                  throw new Error(`Update size mismatch (${stat.size} != ${expectedSize})`);
+                }
+                const actualSha256 = hasher.digest('hex').toLowerCase();
+                if (expectedSha256 && actualSha256 !== expectedSha256) {
+                  throw new Error('Update SHA-256 checksum mismatch — download may be corrupted');
+                }
+                const headerBuf = Buffer.alloc(2);
+                const fd = fs.openSync(targetPath, 'r');
+                try {
+                  fs.readSync(fd, headerBuf, 0, 2, 0);
+                } finally {
+                  fs.closeSync(fd);
+                }
+                if (headerBuf[0] !== 0x4d || headerBuf[1] !== 0x5a) {
+                  throw new Error('Downloaded update is not a valid Windows executable');
+                }
               } catch (statErr) {
                 try { fs.unlinkSync(targetPath); } catch (_) {}
-                return reject(statErr);
+                if (!settled) {
+                  settled = true;
+                  return reject(statErr);
+                }
+                return;
               }
 
-              // Resilient launch procedure with Windows Shell delegation to avoid EBUSY / locks
+              // Launch via direct quoted spawn / PowerShell Start-Process / Electron shell.openPath
               const launchInstaller = async () => {
                 let lastError = null;
-                for (let attempt = 1; attempt <= 6; attempt++) {
+                for (let attempt = 1; attempt <= 5; attempt++) {
                   try {
-                    // Grace period: allow Windows Defender / filesystem flusher to release lock
                     await new Promise((r) => setTimeout(r, attempt === 1 ? 500 : 700));
-
-                    // Primary method: cmd.exe start (Windows Shell delegation)
-                    // Bypasses direct CreateProcess EBUSY locking and handles UAC elevation smoothly
-                    const child = spawn('cmd.exe', ['/c', 'start', '""', targetPath, '--setup', '--auto-update'], {
+                    const directChild = spawn(targetPath, ['--setup', '--auto-update'], {
                       detached: true,
                       stdio: 'ignore',
-                      windowsHide: true
+                      windowsHide: false
                     });
-                    child.unref();
-
-                    console.log(`[UpdaterEngine] Installer successfully launched via Windows Shell on attempt ${attempt}`);
+                    directChild.unref();
+                    console.log(`[UpdaterEngine] Installer launched directly on attempt ${attempt}`);
                     return true;
                   } catch (err) {
                     lastError = err;
@@ -265,44 +337,32 @@ class UpdaterEngine {
                   }
                 }
 
-                // Fallback 1: Electron native shell.openPath
-                try {
-                  if (shell && typeof shell.openPath === 'function') {
-                    console.log('[UpdaterEngine] Falling back to shell.openPath...');
-                    await shell.openPath(targetPath);
-                    return true;
-                  }
-                } catch (shellErr) {
-                  console.warn('[UpdaterEngine] shell.openPath fallback failed:', shellErr.message);
+                if (shell && typeof shell.openPath === 'function') {
+                  const openErr = await shell.openPath(targetPath);
+                  if (!openErr) return true;
+                  lastError = new Error(openErr);
                 }
 
-                // Fallback 2: Direct spawn
-                try {
-                  console.log('[UpdaterEngine] Falling back to direct spawn...');
-                  const directChild = spawn(targetPath, ['--setup', '--auto-update'], {
-                    detached: true,
-                    stdio: 'ignore'
-                  });
-                  directChild.unref();
-                  return true;
-                } catch (directErr) {
-                  throw lastError || directErr;
-                }
+                throw lastError || new Error('Failed to launch installer');
               };
 
               try {
                 await launchInstaller();
-
-                // Cleanly quit app after 800ms so setup installer can replace files in place
                 setTimeout(() => {
                   try { if (app) app.isQuitting = true; } catch (_) {}
                   if (app) app.quit();
                 }, 800);
 
-                resolve({ success: true, targetPath });
+                if (!settled) {
+                  settled = true;
+                  resolve({ success: true, targetPath });
+                }
               } catch (launchErr) {
                 console.error('[UpdaterEngine] Installer launch error:', launchErr.message);
-                reject(launchErr);
+                if (!settled) {
+                  settled = true;
+                  reject(launchErr);
+                }
               }
             });
 
@@ -313,7 +373,7 @@ class UpdaterEngine {
         });
       };
 
-      downloadFile(downloadUrl);
+      downloadFile(safeInitialUrl);
     });
   }
 }

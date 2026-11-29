@@ -437,6 +437,27 @@ class VaultManager {
     return { success: true, stats: db.getVaultStats() };
   }
 
+  changePassword(oldPassword, newPassword, newHint = '') {
+    if (!this.hasPassword()) {
+      throw new Error('لم يتم تعيين كلمة مرور للخزنة بعد');
+    }
+    if (!newPassword || typeof newPassword !== 'string' || newPassword.length < MIN_PASSWORD_LENGTH || Buffer.byteLength(newPassword, 'utf8') > 1024) {
+      throw new Error(`كلمة المرور الجديدة يجب أن تتكون من ${MIN_PASSWORD_LENGTH} خانات على الأقل`);
+    }
+    const key = this.getDataKey(oldPassword);
+    if (!key) {
+      throw new Error('كلمة المرور الحالية غير صحيحة');
+    }
+    try {
+      this.persistV2Key(newPassword, key, newHint);
+      if (this.sessionKey) this.sessionKey.fill(0);
+      this.sessionKey = Buffer.from(key);
+      return { success: true };
+    } finally {
+      key.fill(0);
+    }
+  }
+
   getKey(providedPassword) {
     if (providedPassword) {
       const key = this.getDataKey(providedPassword);
@@ -1195,6 +1216,16 @@ class VaultManager {
               }
             }
           } else if (Date.now() - startTime > 180000) {
+            if (entry.fileType === 'file') {
+              try {
+                const fd = fs.openSync(watchPath, 'r+');
+                fs.closeSync(fd);
+              } catch (lockErr) {
+                if (lockErr && (lockErr.code === 'EBUSY' || lockErr.code === 'EPERM')) {
+                  return; // File is still open/locked in an external editor — wait before re-locking
+                }
+              }
+            }
             clearInterval(intervalId);
             this.activeFolderWatchers.delete(entry.key);
             await this.relockTempEntry(entry);

@@ -22,6 +22,7 @@ export default function MobileShareReceiver({ onShowToast, onNavigateTab }) {
   const { language } = useTranslation();
   const isRtl = language === 'ar';
   const filePickerRef = useRef(null);
+  const pickedFileMapRef = useRef(new Map());
 
   const [stagedFiles, setStagedFiles] = useState(() => {
     const ex = mobileEngine.stagedShareFiles;
@@ -35,7 +36,6 @@ export default function MobileShareReceiver({ onShowToast, onNavigateTab }) {
   const [uploadedCount, setUploadedCount] = useState(0);
   const [uploadSpeed, setUploadSpeed] = useState(0);
   const [isComplete, setIsComplete] = useState(false);
-  const [actualBlobFiles, setActualBlobFiles] = useState([]);
 
   useEffect(() => {
     return mobileEngine.subscribe((event, data) => {
@@ -54,13 +54,13 @@ export default function MobileShareReceiver({ onShowToast, onNavigateTab }) {
     const files = e.target.files;
     if (!files || files.length === 0) return;
     triggerHaptic(25);
-    const fileList = Array.from(files);
-    setActualBlobFiles(fileList);
-    const newItems = fileList.map((file, idx) => {
+    const newItems = Array.from(files).map((file, idx) => {
       const isVid = file.type.startsWith('video');
       const isAud = file.type.startsWith('audio');
+      const itemId = `local_${Date.now()}_${idx}`;
+      pickedFileMapRef.current.set(itemId, file);
       return {
-        id: `local_${Date.now()}_${idx}`,
+        id: itemId,
         name: file.name,
         type: isVid ? 'video' : isAud ? 'audio' : 'image',
         sizeMB: Number((file.size / 1048576).toFixed(1)),
@@ -77,114 +77,68 @@ export default function MobileShareReceiver({ onShowToast, onNavigateTab }) {
     );
   };
 
-  const handleGenerate900 = () => {
-    triggerHaptic(25);
-    const batch = Array.from({ length: 900 }, (_, i) => {
-      const isVid = i % 15 === 0, isAud = i % 25 === 0;
-      const ext = isVid ? 'mp4' : isAud ? 'm4a' : 'jpg';
-      const type = isVid ? 'video' : isAud ? 'audio' : 'image';
-      const sizeMB = isVid ? (18 + (i % 30)) : isAud ? 3.5 : (2.4 + (i % 5) * 0.6);
-      return { id:`share_${Date.now()}_${i}`, name:`IMG_20261019_${1000+i}.${ext}`, type, sizeMB: Number(sizeMB.toFixed(1)), status:'ready' };
-    });
-    mobileEngine.saveStagedShareFiles(batch);
-    setStagedFiles(batch);
-    setIsComplete(false);
-    setUploadProgress(0);
-    setUploadedCount(0);
-    if (onShowToast) onShowToast(
-      isRtl ? '⚡ تم تجهيز دفعة 900 ملف للرفع الفوري!' : '⚡ 900-file batch ready for instant upload!',
-      'info'
-    );
-  };
-
-  const handleStartUpload = () => {
+  const handleStartUpload = async () => {
     if (stagedFiles.length === 0 || isUploading) return;
-    triggerHaptic(30);
-
-    if (actualBlobFiles.length > 0) {
-      setIsUploading(true);
-      setUploadProgress(0);
-      setUploadedCount(0);
-      setIsComplete(false);
-
-      mobileEngine.uploadBatch(actualBlobFiles, {
-        onProgress: ({ overallPercent, fileIndex, speedMBps }) => {
-          setUploadProgress(overallPercent);
-          setUploadedCount(fileIndex);
-          if (speedMBps) setUploadSpeed(speedMBps);
-        }
-      }).then((result) => {
-        setIsUploading(false);
-        const successCount = result && result.successful ? result.successful.length : 0;
-        const failedCount = result && result.failed ? result.failed.length : 0;
-        if (successCount === 0 && failedCount > 0) {
-          const firstErr = result.failed[0]?.error || (isRtl ? 'فشل الرفع' : 'Upload failed');
-          if (onShowToast) onShowToast(isRtl ? `⚠️ فشل رفع الملفات: ${firstErr}` : `⚠️ Upload failed: ${firstErr}`, 'error');
-          return;
-        }
-        setIsComplete(true);
-        setUploadProgress(100);
-        setUploadedCount(successCount);
-        setActualBlobFiles([]);
-        mobileEngine.clearStagedShare();
-        setStagedFiles([]);
-        triggerHaptic(60);
-        if (onShowToast) {
-          if (failedCount > 0) {
-            onShowToast(
-              isRtl ? `⚠️ تم رفع ${successCount} ملف وفشل ${failedCount} بالسحابة!` : `⚠️ Uploaded ${successCount} (${failedCount} failed)!`,
-              'warn'
-            );
-          } else {
-            onShowToast(
-              isRtl ? `✓ اكتمل رفع جميع الملفات إلى مجلد ${AURASYNC_MOBILE_FOLDER} بالسحابة بنجاح!` : `✓ Uploaded all files to ${AURASYNC_MOBILE_FOLDER} successfully!`,
-              'success'
-            );
-          }
-        }
-      }).catch((err) => {
-        setIsUploading(false);
-        if (onShowToast) onShowToast(isRtl ? `فشل الرفع: ${err.message}` : `Upload failed: ${err.message}`, 'error');
-      });
+    if (!mobileEngine.accounts || mobileEngine.accounts.length === 0) {
+      if (onShowToast) {
+        onShowToast(
+          isRtl ? '⚠️ اربط حساباً سحابياً أولاً لبدء الرفع!' : '⚠️ Connect a cloud account first before uploading!',
+          'warn'
+        );
+      }
+      if (onNavigateTab) onNavigateTab('home');
       return;
     }
 
+    triggerHaptic(30);
     setIsUploading(true);
     setUploadProgress(0);
     setUploadedCount(0);
+    setUploadSpeed(0);
     setIsComplete(false);
 
-    const total = stagedFiles.length;
-    let uploaded = 0;
-
-    const tick = () => {
-      const step = Math.min(Math.floor(Math.random() * 40) + 30, total - uploaded);
-      uploaded += step;
-      const pct = Math.min(100, Math.round((uploaded / total) * 100));
-      setUploadedCount(uploaded);
-      setUploadProgress(pct);
-      setUploadSpeed(Number((18 + Math.random() * 18).toFixed(1)));
-
-      if (uploaded >= total) {
-        setTimeout(() => {
-          setIsUploading(false);
-          setIsComplete(true);
-          mobileEngine.clearStagedShare();
-          triggerHaptic(60);
-          if (onShowToast) onShowToast(
-            isRtl ? `✓ اكتمل رفع ${total.toLocaleString()} ملف إلى السحابة بنجاح!` : `✓ ${total.toLocaleString()} files uploaded to cloud successfully!`,
-            'success'
-          );
-        }, 500);
-        return;
+    const payload = stagedFiles.map((item) => pickedFileMapRef.current.get(item.id) || item).filter((item) => (item instanceof File) || Boolean(item.uri));
+    if (payload.length === 0) {
+      setIsUploading(false);
+      if (onShowToast) {
+        onShowToast(
+          isRtl ? 'الملفات المحددة تتطلب إعادة الاختيار من الهاتف' : 'Please re-select local files from your device to upload',
+          'warn'
+        );
       }
-      setTimeout(tick, 160 + Math.random() * 80);
-    };
-    setTimeout(tick, 300);
+      return;
+    }
+
+    const startedAt = Date.now();
+    try {
+      mobileEngine.saveSettings({ selectedCloud });
+      await mobileEngine.uploadFilesReal(payload, (p) => {
+        setUploadedCount(p.done || 0);
+        setUploadProgress(p.percent || 0);
+        const elapsedSec = Math.max(0.5, (Date.now() - startedAt) / 1000);
+        const doneMB = stagedFiles.slice(0, p.done || 0).reduce((s, f) => s + (f.sizeMB || 0), 0);
+        setUploadSpeed(Number((doneMB / elapsedSec).toFixed(1)));
+      });
+      setUploadProgress(100);
+      setUploadedCount(payload.length);
+      setIsComplete(true);
+      mobileEngine.clearStagedShare();
+      pickedFileMapRef.current.clear();
+      triggerHaptic(60);
+      if (onShowToast) onShowToast(
+        isRtl ? `✓ اكتمل رفع ${payload.length.toLocaleString()} ملف إلى السحابة بنجاح!` : `✓ ${payload.length.toLocaleString()} files uploaded to cloud successfully!`,
+        'success'
+      );
+    } catch (err) {
+      if (onShowToast) onShowToast(err.message || (isRtl ? 'فشل الرفع' : 'Upload failed'), 'warn');
+    } finally {
+      setIsUploading(false);
+    }
   };
 
   const handleClear = () => {
     triggerHaptic(20);
+    pickedFileMapRef.current.clear();
     mobileEngine.clearStagedShare();
     setStagedFiles([]);
     setIsComplete(false);
@@ -264,22 +218,21 @@ export default function MobileShareReceiver({ onShowToast, onNavigateTab }) {
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#34d399" strokeWidth="2">
               <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
             </svg>
-            {isRtl ? 'فتح المعرض' : 'Open Gallery'}
+            {isRtl ? 'اختر ملفات من الهاتف' : 'Pick Phone Files'}
           </button>
           <button
-            onClick={handleGenerate900}
+            onClick={handleClear}
+            disabled={stagedFiles.length === 0 || isUploading}
             style={{
-              padding:'12px', borderRadius:14, cursor:'pointer',
-              background:'rgba(139,92,246,0.15)', border:'1px solid rgba(139,92,246,0.3)',
-              color:'#c4b5fd', fontSize:12, fontWeight:700,
+              padding:'12px', borderRadius:14, cursor: stagedFiles.length === 0 ? 'not-allowed' : 'pointer',
+              background:'rgba(239,68,68,0.12)', border:'1px solid rgba(239,68,68,0.28)',
+              color:'#fca5a5', fontSize:12, fontWeight:700,
               display:'flex', alignItems:'center', justifyContent:'center', gap:6,
+              opacity: stagedFiles.length === 0 ? 0.45 : 1,
               transition:'all 0.15s',
             }}
           >
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2">
-              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
-            </svg>
-            {isRtl ? 'تجربة 900 ملف' : 'Demo 900 Files'}
+            {isRtl ? 'تفريغ القائمة' : 'Clear Queue'}
           </button>
         </div>
       </div>

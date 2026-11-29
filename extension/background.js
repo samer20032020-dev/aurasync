@@ -52,7 +52,10 @@ async function reportTabsNow() {
 
     await fetch(`${AURASYNC_API}/api/tabs`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-AuraSync-Ext': '1'
+      },
       body: JSON.stringify({ tabs: safeTabs })
     });
   } catch (_) {
@@ -62,7 +65,9 @@ async function reportTabsNow() {
 
 async function fetchRules() {
   try {
-    const res = await fetch(`${AURASYNC_API}/api/rules`);
+    const res = await fetch(`${AURASYNC_API}/api/rules`, {
+      headers: { 'X-AuraSync-Ext': '1' }
+    });
     if (res.ok) {
       const data = await res.json();
       cachedRules = {
@@ -173,7 +178,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     fetch(`${AURASYNC_API}/api/verify-pin`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-AuraSync-Ext': '1'
+      },
       body: JSON.stringify({ pin: message.pin })
     })
       .then(res => res.json())

@@ -65,7 +65,14 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
   const [isDragging, setIsDragging] = useState(false);
 
   // Browser Guard states
-  const [activeVaultTab, setActiveVaultTab] = useState('browser_guard'); // 'browser_guard' mode
+  const [activeVaultTab, setActiveVaultTab] = useState(initialTarget ? 'file_vault' : 'browser_guard'); // 'browser_guard' | 'file_vault'
+  const [isChangePassOpen, setIsChangePassOpen] = useState(false);
+  const [oldPassInput, setOldPassInput] = useState('');
+  const [newPassInput, setNewPassInput] = useState('');
+  const [confirmNewPassInput, setConfirmNewPassInput] = useState('');
+  const [newHintInput, setNewHintInput] = useState('');
+  const [changePassError, setChangePassError] = useState('');
+  const [changePassLoading, setChangePassLoading] = useState(false);
   const [browserGuardStatus, setBrowserGuardStatus] = useState({
     enabled: false,
     hasPin: false,
@@ -238,22 +245,6 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
     loadVaultData();
     loadBrowserGuardData();
 
-    // Trigger immediate live scan on mount
-    if (window.electronAPI && window.electronAPI.browserGuardTriggerScan) {
-      window.electronAPI.browserGuardTriggerScan().then((pages) => {
-        if (Array.isArray(pages) && pages.length > 0) setDetectedPagesList(pages);
-      }).catch(() => {});
-    }
-
-    // Auto-poll detected open tabs every 2.5s while VaultPage is active
-    const scanInterval = setInterval(() => {
-      if (window.electronAPI && window.electronAPI.browserGuardTriggerScan) {
-        window.electronAPI.browserGuardTriggerScan().then((pages) => {
-          if (Array.isArray(pages)) setDetectedPagesList(pages);
-        }).catch(() => {});
-      }
-    }, 2500);
-
     let unsubVault = null;
     if (window.electronAPI && window.electronAPI.onVaultUpdated) {
       unsubVault = window.electronAPI.onVaultUpdated(() => {
@@ -270,15 +261,38 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
     }
 
     return () => {
-      clearInterval(scanInterval);
       if (unsubVault) unsubVault();
       if (unsubPages) unsubPages();
     };
   }, []);
 
+  // Poll detected open tabs only when Browser Guard tab is active & enabled
+  useEffect(() => {
+    if (activeVaultTab !== 'browser_guard') return;
+
+    if (window.electronAPI && window.electronAPI.browserGuardTriggerScan) {
+      window.electronAPI.browserGuardTriggerScan().then((pages) => {
+        if (Array.isArray(pages)) setDetectedPagesList(pages);
+      }).catch(() => {});
+    }
+
+    if (!browserGuardStatus.enabled) return;
+
+    const scanInterval = setInterval(() => {
+      if (window.electronAPI && window.electronAPI.browserGuardTriggerScan) {
+        window.electronAPI.browserGuardTriggerScan().then((pages) => {
+          if (Array.isArray(pages)) setDetectedPagesList(pages);
+        }).catch(() => {});
+      }
+    }, 3000);
+
+    return () => clearInterval(scanInterval);
+  }, [activeVaultTab, browserGuardStatus.enabled]);
+
   // Handle incoming CLI actions / navigation requests
   useEffect(() => {
     if (initialTarget) {
+      setActiveVaultTab('file_vault');
       setSelectedPaths([initialTarget]);
       if (initialAction) setSelectedMode(initialAction);
       setIsAddModalOpen(true);
@@ -343,6 +357,40 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
       await loadVaultData();
     } catch (e) {
       console.error(e);
+    }
+  };
+
+  // Handle Change Master Password
+  const handleChangePassword = async (e) => {
+    e.preventDefault();
+    setChangePassError('');
+    if (!oldPassInput) {
+      setChangePassError('يرجى إدخال كلمة المرور الحالية');
+      return;
+    }
+    if (!newPassInput || newPassInput.length < 4) {
+      setChangePassError('كلمة المرور الجديدة يجب أن تكون 4 خانات على الأقل');
+      return;
+    }
+    if (newPassInput !== confirmNewPassInput) {
+      setChangePassError('كلمتا المرور الجديدتان غير متطابقتين');
+      return;
+    }
+
+    setChangePassLoading(true);
+    try {
+      await window.electronAPI.changeVaultPassword(oldPassInput, newPassInput, newHintInput);
+      setOldPassInput('');
+      setNewPassInput('');
+      setConfirmNewPassInput('');
+      setNewHintInput('');
+      setIsChangePassOpen(false);
+      if (onShowToast) onShowToast('تم تغيير كلمة مرور الخزنة بنجاح 🔐', 'success');
+      await loadVaultData();
+    } catch (err) {
+      setChangePassError(err.message || 'فشل تغيير كلمة المرور');
+    } finally {
+      setChangePassLoading(false);
     }
   };
 
@@ -876,14 +924,207 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
               })}
             </div>
 
+            {/* Guard Mode & Grace Period Controls */}
+            <div className="rounded-2xl bg-white/[0.03] border border-white/5 p-3.5 space-y-3 relative z-10">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-white">
+                  {isRtl ? 'وضع القفل:' : 'Protection Mode:'}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSetGuardMode('selective')}
+                    className={`px-3 py-1 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                      guardMode === 'selective'
+                        ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-300'
+                        : 'bg-white/[0.02] border-white/10 text-slate-400'
+                    }`}
+                  >
+                    {isRtl ? 'قفل صفحات محددة' : 'Selective Pages'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSetGuardMode('full')}
+                    className={`px-3 py-1 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                      guardMode === 'full'
+                        ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-300'
+                        : 'bg-white/[0.02] border-white/10 text-slate-400'
+                    }`}
+                  >
+                    {isRtl ? 'قفل المتصفح بالكامل' : 'Full Browser'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/5">
+                <span className="text-[11px] font-semibold text-slate-300">
+                  {isRtl ? 'مهلة القفل التلقائي بعد الفتح:' : 'Auto re-lock grace period:'}
+                </span>
+                <div className="flex items-center gap-1">
+                  {[0, 1, 5, 15].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => handleSetGracePeriod(m)}
+                      className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold border transition-all cursor-pointer ${
+                        gracePeriod === m
+                          ? 'bg-indigo-500/20 border-indigo-400/50 text-indigo-300'
+                          : 'bg-white/[0.02] border-white/10 text-slate-400'
+                      }`}
+                    >
+                      {m === 0 ? (isRtl ? 'فوري عند الخروج' : 'Instant') : `${m} ${isRtl ? 'د' : 'm'}`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {guardMode === 'selective' && (
+                <div className="space-y-2.5 pt-2 border-t border-white/5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-white">
+                      {isRtl ? `المواقع والكلمات المقفلة (${lockedPagesList.length}):` : `Locked Pages & Keywords (${lockedPagesList.length}):`}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleToggleWhatsApp}
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                          isWhatsAppLocked
+                            ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+                            : 'bg-white/[0.03] border-white/10 text-slate-400'
+                        }`}
+                      >
+                        WhatsApp {isWhatsAppLocked ? '🔒' : '+'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleTriggerScan}
+                        className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-white/[0.05] border border-white/10 text-slate-300 cursor-pointer flex items-center gap-1"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${isScanning ? 'animate-spin' : ''}`} />
+                        <span>{isRtl ? 'فحص التبويبات' : 'Scan'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={customKeywordInput}
+                      onChange={(e) => setCustomKeywordInput(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddCustomLock(); } }}
+                      placeholder={isRtl ? 'أضف نطاقاً أو عنواناً (مثل bank أو whatsapp)...' : 'Add domain or title keyword...'}
+                      className="flex-1 px-3 py-1.5 rounded-xl text-[11px] bg-white/[0.03] border border-white/10 focus:border-cyan-400 focus:outline-none text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddCustomLock}
+                      className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-cyan-500 hover:bg-cyan-600 text-white cursor-pointer"
+                    >
+                      {isRtl ? 'قفل' : 'Lock'}
+                    </button>
+                  </div>
+
+                  {lockedPagesList.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {lockedPagesList.map((kw) => (
+                        <button
+                          key={kw}
+                          type="button"
+                          onClick={() => handleToggleLockPage(kw, kw)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-bold bg-amber-500/15 border border-amber-400/30 text-amber-300 hover:bg-rose-500/20 hover:border-rose-400/40 cursor-pointer"
+                          title={isRtl ? 'انقر لإلغاء القفل' : 'Click to unlock'}
+                        >
+                          <Lock className="w-2.5 h-2.5" />
+                          <span>{kw}</span>
+                          <X className="w-2.5 h-2.5 opacity-70" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {detectedPagesList.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10.5px] text-slate-400">
+                        <span>{isRtl ? 'صفحات مكتشفة الآن:' : 'Detected open pages:'}</span>
+                        <button type="button" onClick={handleClearDetectedPages} className="hover:underline cursor-pointer">
+                          {isRtl ? 'مسح القائمة' : 'Clear'}
+                        </button>
+                      </div>
+                      <div className="max-h-28 overflow-y-auto space-y-1">
+                        {detectedPagesList.slice(0, 8).map((pg) => {
+                          const key = (pg.cleanTitle || pg.title || pg.domain || '').trim();
+                          const locked = lockedPagesList.some((l) => key.toLowerCase().includes(l.toLowerCase()));
+                          return (
+                            <div key={pg.id || key} className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-white/[0.02] border border-white/5 text-[11px]">
+                              <span className="truncate text-slate-200">{key || pg.rawTitle}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleLockPage(key, key)}
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                                  locked ? 'bg-amber-500/20 text-amber-300' : 'bg-white/5 text-slate-300 hover:bg-cyan-500/20'
+                                }`}
+                              >
+                                {locked ? (isRtl ? 'مقفل' : 'Locked') : (isRtl ? 'قفل' : 'Lock')}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {Array.isArray(browserGuardStatus.installedBrowsers) && browserGuardStatus.installedBrowsers.some((b) => b.installed) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/5 text-[10.5px]">
+                      <span className="text-slate-400">
+                        {isRtl ? 'إضافة المتصفح:' : 'Browser extension:'}{' '}
+                        <strong className={browserGuardStatus.extensionConnected ? 'text-emerald-400' : 'text-amber-400'}>
+                          {browserGuardStatus.extensionConnected ? (isRtl ? 'متصلة' : 'Connected') : (isRtl ? 'غير متصلة' : 'Disconnected')}
+                        </strong>
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {browserGuardStatus.installedBrowsers.filter((b) => b.installed).slice(0, 3).map((b) => (
+                          <button
+                            key={b.id}
+                            type="button"
+                            onClick={() => handleLaunchBrowserWithExtension(b.id, b.name)}
+                            className="px-2 py-0.5 rounded-lg bg-white/5 border border-white/10 text-cyan-300 hover:bg-cyan-500/15 cursor-pointer"
+                          >
+                            {b.icon} {b.name}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={handleOpenExtensionFolder}
+                          className="px-2 py-0.5 rounded-lg bg-white/5 border border-white/10 text-slate-300 cursor-pointer"
+                        >
+                          {isRtl ? 'مجلد الإضافة' : 'Ext Folder'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             {/* Informational security banner */}
             <div className="p-3 rounded-2xl bg-white/[0.02] border border-white/5 flex items-center gap-3">
               <div className="w-8 h-8 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-400 shrink-0">
                 <Shield className="w-4 h-4" />
               </div>
               <div className="text-[11px] text-slate-400 leading-relaxed">
-                <span className="text-white font-semibold">ميزة قفل المتصفح بالكامل: </span>
-                عند تشغيل أو التبديل إلى المتصفح، تظهر شاشة القفل فوراً (0ms). وتظل الجلسة مفتوحة أثناء استخدامك النشط للمتصفح دون مقاطعة، ولكن بمجرد الخروج من المتصفح أو الانتقال لأي نافذة أخرى يُقفل فوراً ويطلب رمز PIN عند الرجوع.
+                <span className="text-white font-semibold">
+                  {guardMode === 'selective'
+                    ? (isRtl ? 'وضع القفل الانتقائي: ' : 'Selective Page Lock: ')
+                    : (isRtl ? 'قفل المتصفح بالكامل: ' : 'Full Browser Lock: ')}
+                </span>
+                {guardMode === 'selective'
+                  ? (isRtl
+                      ? 'يقفل شاشة المتصفح فقط عند فتح الصفحات أو الكلمات التي حددتها، وتبقى بقية المواقع مفتوحة دون مقاطعة.'
+                      : 'Locks only when a protected tab title or keyword matches; other browsing remains uninterrupted.')
+                  : (isRtl
+                      ? 'عند تشغيل أو التبديل إلى المتصفح، تظهر شاشة القفل فوراً (0ms) وتطلب رمز PIN عند انتهاء المهلة أو الخروج.'
+                      : 'Prompts immediately (0ms) on switching to protected browsers until PIN entry.')}
               </div>
             </div>
           </div>
@@ -919,33 +1160,103 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
         }
       }}
     >
-      {/* Top Header */}
-      <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-3 shrink-0">
-        <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-xl bg-sky-500/15 border border-sky-400/20 flex items-center justify-center text-sky-400">
-            <Globe className="w-4 h-4" />
-          </div>
-          <div>
-            <h2 className="text-xs font-bold text-white">حارس المتصفح الذكي</h2>
-          </div>
-        </div>
+      {/* Top Header & Tab Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-color)] pb-3 shrink-0">
         <div className="flex items-center gap-2">
-          <span className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold border ${
-            browserGuardStatus.enabled
-              ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-              : 'bg-white/5 text-slate-400 border-white/5'
-          }`}>
-            {browserGuardStatus.enabled ? 'نشط ومراقب 🔒' : 'متوقف'}
-          </span>
+          <button
+            type="button"
+            onClick={() => setActiveVaultTab('browser_guard')}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-2 cursor-pointer ${
+              activeVaultTab === 'browser_guard'
+                ? 'bg-sky-500/15 border-sky-400/40 text-sky-400'
+                : 'bg-[var(--bg-surface)] border-[var(--border-color)] dim hover:text-[var(--text-main)]'
+            }`}
+          >
+            <Globe className="w-4 h-4" />
+            <span>{isRtl ? 'حارس المتصفح الذكي' : 'Browser Guard'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveVaultTab('file_vault')}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-2 cursor-pointer ${
+              activeVaultTab === 'file_vault'
+                ? 'bg-indigo-500/15 border-indigo-400/40 text-indigo-400'
+                : 'bg-[var(--bg-surface)] border-[var(--border-color)] dim hover:text-[var(--text-main)]'
+            }`}
+          >
+            <LockKeyhole className="w-4 h-4" />
+            <span>{isRtl ? 'خزنة الملفات المشفرة' : 'Encrypted File Vault'}</span>
+            {stats.totalItems > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-indigo-500/20 text-indigo-300 font-mono">
+                {stats.totalItems}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {activeVaultTab === 'browser_guard' ? (
+            <span className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold border ${
+              browserGuardStatus.enabled
+                ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                : 'bg-white/5 text-slate-400 border-white/5'
+            }`}>
+              {browserGuardStatus.enabled ? (isRtl ? 'نشط ومراقب 🔒' : 'Active 🔒') : (isRtl ? 'متوقف' : 'Stopped')}
+            </span>
+          ) : status.hasPassword && status.isUnlocked ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handlePickFiles(false)}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-500 hover:bg-indigo-600 text-white transition-all flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{isRtl ? 'إضافة ملفات' : 'Add Files'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handlePickFiles(true)}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-color)] transition-all flex items-center gap-1.5 cursor-pointer"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
+                <span>{isRtl ? 'إضافة مجلد' : 'Add Folder'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOldPassInput('');
+                  setNewPassInput('');
+                  setConfirmNewPassInput('');
+                  setNewHintInput(status.hint || '');
+                  setChangePassError('');
+                  setIsChangePassOpen(true);
+                }}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-color)] transition-all flex items-center gap-1.5 cursor-pointer"
+              >
+                <Key className="w-3.5 h-3.5 text-sky-400" />
+                <span>{isRtl ? 'تغيير كلمة المرور' : 'Change Password'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleLockVault}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition-all flex items-center gap-1.5 cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>{isRtl ? 'قفل الخزنة' : 'Lock Vault'}</span>
+              </button>
+            </div>
+          ) : null}
         </div>
       </div>
 
-      {/* Main Tab Content - Browser Guard Only */}
+      {/* Main Tab Content */}
       {activeVaultTab === 'browser_guard' ? (
         renderBrowserGuard()
-      ) : null}
-
-      {false && (
+      ) : !status.hasPassword ? (
+        renderFirstTimeSetup()
+      ) : !status.isUnlocked ? (
+        renderLockedState()
+      ) : (
         <div className="flex-1 flex flex-col gap-4 min-h-0">
           {/* Stats Summary Cards */}
       <div className="grid grid-cols-4 gap-3">
@@ -1185,7 +1496,7 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
       {/* ========================================================
           ADD ITEM MODAL (3 DISTINCT MODES AS REQUESTED)
       ======================================================== */}
-      {isAddModalOpen && false && (
+      {isAddModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-lg rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-color)] p-6 shadow-2xl flex flex-col gap-5 animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between">
@@ -1328,7 +1639,7 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
       {/* ========================================================
           IMAGE PREVIEW MODAL
       ======================================================== */}
-      {previewItem && false && (
+      {previewItem && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-6">
           <div className="w-full max-w-2xl max-h-[90vh] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-color)] p-5 flex flex-col gap-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-3">
@@ -1453,6 +1764,71 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
                 >
                   {pinLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
                   <span>حفظ رمز الـ PIN</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================
+          CHANGE VAULT MASTER PASSWORD MODAL
+      ======================================================== */}
+      {isChangePassOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-color)] p-6 flex flex-col gap-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-3">
+              <div className="flex items-center gap-2">
+                <Key className="w-4 h-4 text-sky-400" />
+                <h3 className="font-bold text-sm">
+                  {isRtl ? 'تغيير كلمة مرور الخزنة' : 'Change Vault Password'}
+                </h3>
+              </div>
+              <button type="button" onClick={() => setIsChangePassOpen(false)} className="p-1 rounded-lg hover:bg-[var(--bg-surface-hover)]">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleChangePassword} className="space-y-3">
+              <input
+                type="password"
+                value={oldPassInput}
+                onChange={(e) => setOldPassInput(e.target.value)}
+                placeholder={isRtl ? 'كلمة المرور الحالية...' : 'Current password...'}
+                className="w-full px-3 py-2 rounded-lg text-xs bg-[var(--bg-surface-hover)] border border-[var(--border-color)] focus:outline-none"
+                autoFocus
+              />
+              <input
+                type="password"
+                value={newPassInput}
+                onChange={(e) => setNewPassInput(e.target.value)}
+                placeholder={isRtl ? 'كلمة المرور الجديدة (4 خانات+)...' : 'New password (4+ chars)...'}
+                className="w-full px-3 py-2 rounded-lg text-xs bg-[var(--bg-surface-hover)] border border-[var(--border-color)] focus:outline-none"
+              />
+              <input
+                type="password"
+                value={confirmNewPassInput}
+                onChange={(e) => setConfirmNewPassInput(e.target.value)}
+                placeholder={isRtl ? 'تأكيد كلمة المرور الجديدة...' : 'Confirm new password...'}
+                className="w-full px-3 py-2 rounded-lg text-xs bg-[var(--bg-surface-hover)] border border-[var(--border-color)] focus:outline-none"
+              />
+              <input
+                type="text"
+                value={newHintInput}
+                onChange={(e) => setNewHintInput(e.target.value)}
+                placeholder={isRtl ? 'تلميح اختياري لكلمة المرور...' : 'Optional hint...'}
+                className="w-full px-3 py-2 rounded-lg text-xs bg-[var(--bg-surface-hover)] border border-[var(--border-color)] focus:outline-none"
+              />
+              {changePassError && (
+                <div className="p-2 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-400 text-xs">
+                  {changePassError}
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setIsChangePassOpen(false)} className="px-3 py-1.5 rounded-lg text-xs border border-[var(--border-color)]">
+                  {isRtl ? 'إلغاء' : 'Cancel'}
+                </button>
+                <button type="submit" disabled={changePassLoading} className="px-4 py-1.5 rounded-lg text-xs font-bold bg-indigo-500 hover:bg-indigo-600 text-white">
+                  {changePassLoading ? '...' : (isRtl ? 'حفظ التغيير' : 'Save Password')}
                 </button>
               </div>
             </form>

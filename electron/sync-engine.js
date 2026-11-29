@@ -1,10 +1,17 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const chokidar = require('chokidar');
 const db = require('./database');
 const { getProvider, hasAnyConnected, getConnectedProviders } = require('./cloud-providers');
 const { prepareSafeOutputPath } = require('./safe-path');
+
+let _chokidarPromise = null;
+async function loadChokidar() {
+  if (!_chokidarPromise) {
+    _chokidarPromise = import('chokidar').then((mod) => mod.default || mod);
+  }
+  return _chokidarPromise;
+}
 
 const MAX_UPLOAD_RETRIES = 3;
 const RETRY_BASE_DELAY_MS = 5000;
@@ -160,14 +167,11 @@ class BandwidthLimiter {
   }
 
   async throttle(bytes) {
-    const limitBytesPerSec = this.getLimitBytesPerSec();
+    let limitBytesPerSec = this.getLimitBytesPerSec();
     if (limitBytesPerSec <= 0 || bytes <= 0) return; // 0 = Unlimited
 
     const now = Date.now();
     const elapsed = Math.max(0, (now - this.lastRefill) / 1000);
-    // NOTE: do NOT update lastRefill here — only update it after any sleep.
-    // This preserves elapsed time across concurrent workers.
-
     // Refill tokens based on elapsed time, capped at 2 seconds worth of bandwidth
     this.tokens = Math.min(this.tokens + (elapsed * limitBytesPerSec), limitBytesPerSec * 2);
     this.lastRefill = now;
@@ -175,20 +179,23 @@ class BandwidthLimiter {
     // Deduct consumed bytes
     this.tokens -= bytes;
 
-    // If tokens are in deficit, delay to maintain the target rate.
-    // Cap individual sleep to 500ms to keep concurrent workers responsive,
-    // and carry any remaining debt into the next call via the negative token balance.
-    if (this.tokens < 0) {
+    // Drain debt in responsive max-500ms slices so concurrent workers stay responsive
+    // AND actual bandwidth limit is strictly enforced even on large chunks.
+    while (this.tokens < 0) {
+      limitBytesPerSec = this.getLimitBytesPerSec();
+      if (limitBytesPerSec <= 0) {
+        this.tokens = 0;
+        return;
+      }
       const debt = -this.tokens;
       const fullDelayMs = Math.ceil((debt / limitBytesPerSec) * 1000);
-      const delayMs = Math.min(fullDelayMs, 500); // max 500ms slice per call
-      if (delayMs > 5) {
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-        // Credit back the time we actually slept so the token bucket stays accurate
-        const sleptSec = delayMs / 1000;
-        this.tokens += sleptSec * limitBytesPerSec;
-        this.lastRefill = Date.now();
-      }
+      const delayMs = Math.min(fullDelayMs, 500);
+      if (delayMs <= 5) break;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      const after = Date.now();
+      const sleptSec = Math.max(0, (after - this.lastRefill) / 1000);
+      this.tokens += sleptSec * limitBytesPerSec;
+      this.lastRefill = after;
     }
   }
 }
@@ -197,6 +204,7 @@ class SyncEngine {
   constructor() {
     this.bandwidthLimiter = new BandwidthLimiter();
     this.watchers = new Map(); // folderId -> FSWatcher
+    this.watcherTokens = new Map(); // folderId -> cancellation token for async chokidar import
     this.uploadQueue = [];
     this.uploadQueueKeys = new Set(); // O(1) membership index
     this.uploadQueueMap = new Map(); // pathKey -> task object
@@ -217,6 +225,10 @@ class SyncEngine {
     this.missingProviderWarned = new Set();
     this.lastNotifyAt = 0;
     this.quotaWarnedProviders = new Set();
+    this._remoteFoldersCache = null;
+    this._remoteFoldersCacheTime = 0;
+    this._remoteFoldersCacheKey = '';
+    this._remoteFoldersInFlight = new Map();
   }
 
   throttleUpload(bytes) {
@@ -558,12 +570,17 @@ class SyncEngine {
       });
 
       if (archiveResult && archiveResult.driveFileId) {
+        let archiveMtime = Date.now();
+        try {
+          archiveMtime = Math.floor(fs.statSync(filePath).mtimeMs);
+        } catch (_) {}
         db.upsertFile({
           folderId: folder.id,
           localPath: archiveLocalKey,
           relativePath: path.join(path.dirname(relativePath), archivedFileName),
           fileName: archivedFileName,
           fileSize: archiveResult.size || fileSize,
+          lastModified: archiveMtime,
           status: 'synced',
           driveFileId: archiveResult.driveFileId,
           driveFolderId: targetDriveFolderId,
@@ -600,17 +617,26 @@ class SyncEngine {
   async start() {
     this.log('info', mainT('log.engineInit'));
     db.resetStuckSyncing();
-    await this.processPendingCloudDeletions();
-    const folders = db.getFolders();
-    for (const folder of folders) {
-      if (!folder.is_paused) {
-        this.watchFolder(folder);
+
+    // Preload chokidar once, then stagger directory watchers across ticks so initial UI stays smooth
+    const folders = db.getFolders().filter((f) => !f.is_paused);
+    if (folders.length > 0) {
+      await loadChokidar().catch(() => {});
+      for (let i = 0; i < folders.length; i++) {
+        this.watchFolder(folders[i]).catch(() => {});
+        if (i + 1 < folders.length) {
+          await new Promise((r) => setTimeout(r, 120));
+        }
       }
     }
-    // Resume any files left over as failed/pending from a previous session
-    if (hasAnyConnected()) {
-      this.processQueue();
-    }
+
+    // Run pending deletions, initial upload queue, and reverse sync softly after UI settles
+    setTimeout(() => {
+      this.processPendingCloudDeletions().catch(() => {});
+      if (hasAnyConnected()) {
+        this.processQueue();
+      }
+    }, 900);
     this.scheduleReverseSync();
   }
 
@@ -626,10 +652,10 @@ class SyncEngine {
       const raw = parseInt(db.getSetting('reverseSyncIntervalMin', '2'), 10);
       if (!isNaN(raw) && raw >= 1 && raw <= 60) minutes = raw;
     } catch (_) {}
-    // First pass quickly after startup, then periodically
+    // First pass after startup settles, then periodically
     setTimeout(() => {
       this.reverseSyncAll().catch(() => {});
-    }, 3000);
+    }, 8000);
     this.reverseInterval = setInterval(() => {
       this.reverseSyncAll().catch(() => {});
     }, minutes * 60 * 1000);
@@ -692,7 +718,10 @@ class SyncEngine {
     }
 
     const cloudPaths = new Set();
+    const visitedIds = new Set();
     const walk = async (id, relativeDir) => {
+      if (id && visitedIds.has(id)) return;
+      if (id) visitedIds.add(id);
       const items = await provider.listFolder(id);
       for (const item of items) {
         if (item.isDir) {
@@ -745,77 +774,102 @@ class SyncEngine {
 
   // Multi-Device Cloud Catalog: discover folders sitting in the cloud that are NOT watched locally
   // (allows up to 6+ devices to see all folders with 0 disk usage until user chooses to link/sync)
-  async getRemoteCloudFolders(targetProviderId = null) {
-    try {
-      let providersToScan = [];
-      if (targetProviderId) {
-        const p = getProvider(targetProviderId);
-        if (p) providersToScan.push(p);
-      } else if (typeof getConnectedProviders === 'function') {
-        providersToScan = getConnectedProviders();
-      } else {
-        const p = getProvider('google');
-        if (p && p.isConnected()) providersToScan.push(p);
-      }
-
-      const localFolders = db.getFolders();
-      const remoteFolders = [];
-
-      for (const provider of providersToScan) {
-        if (!provider || !provider.isConnected()) continue;
-        try {
-          const rootId = await provider.ensureRootBackupFolder();
-          const items = await provider.listFolder(rootId);
-          for (const item of items || []) {
-            if (!item.isDir) continue;
-            if (item.name === '_Snapshots' || item.name.startsWith('.')) continue;
-
-            // Check if this cloud folder is already tracked on this device
-            const isLocal = localFolders.some((lf) => {
-              const nameMatch = lf.name && lf.name.trim().toLowerCase() === item.name.trim().toLowerCase();
-              const idMatch = lf.drive_folder_id && lf.drive_folder_id === item.id;
-              return nameMatch || idMatch;
-            });
-
-            if (isLocal) continue;
-
-            let fileCount = 0;
-            let folderCount = 0;
-            let totalBytes = 0;
-            try {
-              const children = await provider.listFolder(item.id);
-              for (const child of children || []) {
-                if (child.isDir) {
-                  folderCount++;
-                } else {
-                  fileCount++;
-                  totalBytes += (child.size || 0);
-                }
-              }
-            } catch (_) {}
-
-            remoteFolders.push({
-              id: item.id,
-              name: item.name,
-              provider: provider.id,
-              providerLabel: provider.label || provider.id,
-              fileCount,
-              folderCount,
-              totalBytes,
-              modifiedTime: item.modifiedTime || null,
-              isRemote: true,
-              isVirtual: true // 0 disk footprint locally!
-            });
-          }
-        } catch (provErr) {
-          console.warn(`Error scanning remote folders for provider ${provider.id}:`, provErr.message);
-        }
-      }
-
-      return { success: true, remoteFolders };
-    } catch (err) {
-      return { success: false, error: err.message, remoteFolders: [] };
+  async getRemoteCloudFolders(targetProviderId = null, forceRefresh = false) {
+    const cacheKey = targetProviderId || '__all__';
+    const now = Date.now();
+    if (
+      !forceRefresh &&
+      this._remoteFoldersCache &&
+      this._remoteFoldersCacheKey === cacheKey &&
+      now - this._remoteFoldersCacheTime < 45000
+    ) {
+      return this._remoteFoldersCache;
     }
+    if (this._remoteFoldersInFlight.has(cacheKey)) {
+      return this._remoteFoldersInFlight.get(cacheKey);
+    }
+
+    const work = (async () => {
+      try {
+        let providersToScan = [];
+        if (targetProviderId) {
+          const p = getProvider(targetProviderId);
+          if (p) providersToScan.push(p);
+        } else if (typeof getConnectedProviders === 'function') {
+          providersToScan = getConnectedProviders();
+        } else {
+          const p = getProvider('google');
+          if (p && p.isConnected()) providersToScan.push(p);
+        }
+
+        const localFolders = db.getFolders();
+        const remoteFolders = [];
+
+        for (const provider of providersToScan) {
+          if (!provider || !provider.isConnected()) continue;
+          try {
+            const rootId = await provider.ensureRootBackupFolder();
+            const items = await provider.listFolder(rootId);
+            const candidates = (items || []).filter((item) => {
+              if (!item.isDir) return false;
+              if (item.name === '_Snapshots' || item.name.startsWith('.')) return false;
+              return !localFolders.some((lf) => {
+                const nameMatch = lf.name && lf.name.trim().toLowerCase() === item.name.trim().toLowerCase();
+                const idMatch = lf.drive_folder_id && lf.drive_folder_id === item.id;
+                return nameMatch || idMatch;
+              });
+            });
+
+            const scanned = await Promise.all(
+              candidates.map(async (item) => {
+                let fileCount = 0;
+                let folderCount = 0;
+                let totalBytes = 0;
+                try {
+                  const children = await provider.listFolder(item.id);
+                  for (const child of children || []) {
+                    if (child.isDir) folderCount++;
+                    else {
+                      fileCount++;
+                      totalBytes += (child.size || 0);
+                    }
+                  }
+                } catch (_) {}
+
+                return {
+                  id: item.id,
+                  name: item.name,
+                  provider: provider.id,
+                  providerLabel: provider.label || provider.id,
+                  fileCount,
+                  folderCount,
+                  totalBytes,
+                  modifiedTime: item.modifiedTime || null,
+                  isRemote: true,
+                  isVirtual: true
+                };
+              })
+            );
+            remoteFolders.push(...scanned);
+          } catch (provErr) {
+            console.warn(`Error scanning remote folders for provider ${provider.id}:`, provErr.message);
+          }
+        }
+
+        const result = { success: true, remoteFolders };
+        this._remoteFoldersCache = result;
+        this._remoteFoldersCacheKey = cacheKey;
+        this._remoteFoldersCacheTime = Date.now();
+        return result;
+      } catch (err) {
+        return { success: false, error: err.message, remoteFolders: [] };
+      } finally {
+        this._remoteFoldersInFlight.delete(cacheKey);
+      }
+    })();
+
+    this._remoteFoldersInFlight.set(cacheKey, work);
+    return work;
   }
 
   // List all files inside a remote cloud folder without downloading anything to disk
@@ -1199,7 +1253,7 @@ class SyncEngine {
     return { downloaded, skipped };
   }
 
-  watchFolder(folder) {
+  async watchFolder(folder) {
     if (this.watchers.has(folder.id)) {
       this.unwatchFolder(folder.id);
     }
@@ -1209,7 +1263,14 @@ class SyncEngine {
       return;
     }
 
+    const watchToken = Symbol('watch');
+    this.watcherTokens.set(folder.id, watchToken);
     this.log('info', mainT('log.monitoring', { name: folder.name }));
+
+    const chokidar = await loadChokidar();
+    if (this.watcherTokens.get(folder.id) !== watchToken || !fs.existsSync(folder.path)) {
+      return;
+    }
 
     const watcher = chokidar.watch(folder.path, {
       persistent: true,
@@ -1306,6 +1367,9 @@ class SyncEngine {
   }
 
   unwatchFolder(folderId) {
+    if (this.watcherTokens) {
+      this.watcherTokens.delete(folderId);
+    }
     const watcher = this.watchers.get(folderId);
     if (watcher) {
       watcher.close();
@@ -1687,7 +1751,14 @@ class SyncEngine {
 
   // Ensure a single relative directory path exists on the primary cloud and on
   // every configured mirror cloud (used for empty folders and newly added dirs).
-  async ensureFolderPathInCloud(folder, relativeDir) {
+  ensureFolderPathInCloud(folder, relativeDir) {
+    const run = () => this._ensureFolderPathInCloudImpl(folder, relativeDir);
+    const result = this.resolveChain.then(run, run);
+    this.resolveChain = result.then(() => {}, () => {});
+    return result;
+  }
+
+  async _ensureFolderPathInCloudImpl(folder, relativeDir) {
     const primaryKey = folder.provider || 'google';
     const primary = getProvider(primaryKey);
     if (primary && primary.isConnected()) {
@@ -1880,8 +1951,14 @@ class SyncEngine {
       db.updateFileStatus(filePath, 'syncing');
       this.emit('file:syncing', { filePath, relativePath });
 
-      // Calculate MD5 hash
+      // Calculate MD5 hash and capture current file size before dedup checks
       const md5 = await this.calculateMD5(filePath);
+      let fileSize = null;
+      try {
+        fileSize = fs.statSync(filePath).size;
+      } catch (_) {
+        fileSize = task.stats && task.stats.size != null ? task.stats.size : null;
+      }
 
       // Check if the exact same content is already on Drive (avoids redundant re-uploads)
       const existingFile = db.getFileByPath(filePath);
@@ -1908,13 +1985,10 @@ class SyncEngine {
       this.log('info', mainT('log.uploading', { name: relativePath }), filePath);
       const fileName = path.basename(filePath);
 
-      // Take the size at upload time: the queued stats snapshot may be stale
-      let fileSize = null;
+      // Refresh size at upload time in case the file grew during resolution
       try {
         fileSize = fs.statSync(filePath).size;
-      } catch (_) {
-        fileSize = task.stats && task.stats.size != null ? task.stats.size : null;
-      }
+      } catch (_) {}
 
       let lastProgressEmit = 0;
       const onProgress = (sent, total) => {
@@ -2422,6 +2496,8 @@ class SyncEngine {
 
     if (target === 'all') {
       this.uploadQueue = [];
+      if (this.uploadQueueKeys) this.uploadQueueKeys.clear();
+      if (this.uploadQueueMap) this.uploadQueueMap.clear();
       this.inFlightUploads.clear();
       this.pendingReuploads.clear();
       for (const entry of this.retryTimers.values()) clearTimeout(entry.timer);
@@ -2429,6 +2505,15 @@ class SyncEngine {
       this.uploadAttempts.clear();
     } else {
       this.uploadQueue = this.uploadQueue.filter(task => (task.folder.provider || 'google') !== target);
+      if (this.uploadQueueKeys && this.uploadQueueMap) {
+        this.uploadQueueKeys.clear();
+        this.uploadQueueMap.clear();
+        for (const task of this.uploadQueue) {
+          const pk = this.normalizePathKey(task.filePath);
+          this.uploadQueueKeys.add(pk);
+          this.uploadQueueMap.set(pk, task);
+        }
+      }
       for (const [filePath, entry] of Array.from(this.retryTimers.entries())) {
         if (entry.providerId === target) {
           clearTimeout(entry.timer);

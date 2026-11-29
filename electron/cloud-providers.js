@@ -135,20 +135,22 @@ function removeCustomAccount(id) {
 }
 
 async function initializeAll() {
-  const results = [];
-  for (const provider of Object.values(builtIns)) {
-    try {
+  const entries = Object.values(builtIns);
+  const settled = await Promise.allSettled(
+    entries.map(async (provider) => {
       const res = await provider.initialize();
-      results.push({
+      return {
         id: provider.id,
         ...res,
         connected: res && res.connected != null ? res.connected : !!(res && res.authenticated)
-      });
-    } catch (err) {
-      results.push({ id: provider.id, connected: false, error: err.message });
-    }
-  }
-  return results;
+      };
+    })
+  );
+  return settled.map((item, idx) =>
+    item.status === 'fulfilled'
+      ? item.value
+      : { id: entries[idx].id, connected: false, error: item.reason?.message || 'Init failed' }
+  );
 }
 
 async function logoutAll() {

@@ -63,3 +63,11 @@ Before delivering or declaring ANY code or feature ready, you MUST explicitly co
 - Strive for absolute 100% accuracy: software must run smoothly, reliably, and seamlessly on the user's machine on the very first try without runtime errors or glitches.
 - Build software that delights the user, feels rock-solid, and represents the absolute pinnacle of engineering quality.
 
+---
+
+## 🌐 MANDATORY PERMANENT RULE: Universal Global Customization Policy (Skills, Rules & MCPs)
+
+Whenever the user requests to add, create, or integrate ANY Skill, MCP Server, or Engineering Rule:
+1. **Always Target Global Root First**: Save to machine-wide directory `C:\Users\samer\.gemini\config\` (`skills/`, `rules/`, `mcp_config.json`).
+2. **Global Availability Across All Projects**: Never restrict useful skills or tools to a single isolated repository; they must serve all current and future projects in Anti-Gravity.
+3. **Multi-Project Reusability**: Ensure configurations are modular, dynamic, and framework-flexible.

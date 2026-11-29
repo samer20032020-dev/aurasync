@@ -4,13 +4,9 @@ import MobileCloudBackdrop from './MobileCloudBackdrop';
 import { mobileEngine, AURASYNC_MOBILE_FOLDER } from '../../mobile/mobileEngine';
 
 // ─── 3 Official Cloud Icons Matching User's Screenshot ──────────────────────
-const MegaIcon = ({ size = 32 }) => (
-  <svg viewBox="0 0 24 24" width={size} height={size}>
-    <circle cx="12" cy="12" r="11" fill="#D9272E" />
-    <path
-      fill="#FFFFFF"
-      d="M6.5 8h2.2l3.3 4 3.3-4h2.2v8h-2.1v-4.8l-2.6 3.2h-1.6l-2.6-3.2V16H6.5V8z"
-    />
+const DropboxIcon = ({ size = 32 }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} fill="#0061ff">
+    <path d="M6 2L0 6l6 4 6-4-6-4zm12 0l-6 4 6 4 6-4-6-4zM0 14l6 4 6-4-6-4-6 4zm18-4l-6 4 6 4 6-4-6-4zM6 19l6 4 6-4-6-4-6 4z" />
   </svg>
 );
 
@@ -34,7 +30,7 @@ const GoogleIcon = ({ size = 32 }) => (
 
 export default function MobileCloudLogin({
   theme = 'dark',
-  version = '1.0.65',
+  version = '1.0.66',
   onLoginSuccess,
   onShowToast,
 }) {
@@ -161,108 +157,72 @@ export default function MobileCloudLogin({
     };
   }, [onLoginSuccess, triggerHaptic]);
 
-  // ─── DIRECT 1-TAP LOGIN FOR ALL 3 PROVIDERS ─────────────────────────────────
+  // ─── DIRECT REAL OAUTH LOGIN FOR PROVIDERS ─────────────────────────────────
   const handleDirectLogin = async (provId) => {
     triggerHaptic(30);
     setErrorMsg('');
     setFailedProvider(null);
     setActiveLoggingProvider(provId);
 
-    const savedEmail = (() => {
+    // Electron Desktop preview: authenticate via desktop IPC directly
+    if (typeof window !== 'undefined' && window.electronAPI?.connectProvider) {
       try {
-        return localStorage.getItem('aurasync_last_login_email') || '';
-      } catch (_) {
-        return '';
+        const res = await window.electronAPI.connectProvider(provId);
+        if (res && res.success) {
+          const email = res.user?.email || res.user?.name || `${provId} account`;
+          const acc = mobileEngine.addAccount(provId, email);
+          setActiveLoggingProvider(null);
+          if (onShowToast) {
+            onShowToast(isRtl ? `✓ تم الربط بنجاح: ${email}` : `✓ Connected: ${email}`, 'success');
+          }
+          if (onLoginSuccess) onLoginSuccess(acc);
+          return;
+        }
+        setActiveLoggingProvider(null);
+        setFailedProvider(provId);
+        setErrorMsg((res && res.error) || (isRtl ? 'لم تكتمل المصادقة' : 'Sign-in cancelled'));
+        return;
+      } catch (err) {
+        setActiveLoggingProvider(null);
+        setFailedProvider(provId);
+        setErrorMsg(err.message || 'Sign-in error');
+        return;
       }
-    })();
+    }
 
     if (provId === 'google') {
-      // 1. Google Drive Direct Login
       if (typeof window !== 'undefined' && window.AuraSyncAndroid?.startRealOAuth) {
         window.AuraSyncAndroid.startRealOAuth('google');
-      } else if (typeof window !== 'undefined' && window.AuraSyncAndroid?.openCloudLogin) {
-        window.AuraSyncAndroid.openCloudLogin('google');
       } else {
-        // Fallback for web preview / non-native testing
-        window.open(
-          'https://accounts.google.com/o/oauth2/v2/auth?client_id=1039981538650-bu9bqsi2kj3pl1vuaef58ag75qlgka8m.apps.googleusercontent.com&redirect_uri=http://localhost:58291&response_type=code&scope=openid%20email%20profile%20https://www.googleapis.com/auth/drive.file&access_type=offline&prompt=select_account',
-          '_blank'
+        setActiveLoggingProvider(null);
+        setFailedProvider('google');
+        setErrorMsg(
+          isRtl
+            ? 'تسجيل دخول Google Drive يتطلب تطبيق Android الرسمي أو نسخة الكمبيوتر'
+            : 'Google Drive OAuth loopback requires the Android app or Desktop client'
         );
       }
     } else if (provId === 'onedrive') {
-      // 2. Microsoft OneDrive Direct Login
       if (typeof window !== 'undefined' && window.AuraSyncAndroid?.startRealOAuth) {
         window.AuraSyncAndroid.startRealOAuth('onedrive');
-      } else if (typeof window !== 'undefined' && window.AuraSyncAndroid?.openCloudLogin) {
-        window.AuraSyncAndroid.openCloudLogin('onedrive');
       } else {
-        window.open(
-          'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=a7a2023e-78b4-44a6-a92f-13265d31a89b&redirect_uri=http://localhost:58292&response_type=code&scope=Files.ReadWrite.All%20User.Read%20offline_access&prompt=select_account',
-          '_blank'
+        setActiveLoggingProvider(null);
+        setFailedProvider('onedrive');
+        setErrorMsg(
+          isRtl
+            ? 'تسجيل دخول OneDrive يتطلب تطبيق Android الرسمي أو نسخة الكمبيوتر'
+            : 'OneDrive OAuth loopback requires the Android app or Desktop client'
         );
       }
-    } else if (provId === 'mega') {
-      // 3. MEGA Direct 1-Tap Cloud Connection
-      try {
-        await new Promise(r => setTimeout(r, 650));
-        const megaEmail = savedEmail || 'user@mega.nz';
-        const acc = mobileEngine.addAccount('mega', megaEmail, 'MEGA Cloud');
-        if (typeof window !== 'undefined' && window.AuraSyncAndroid?.showToast) {
-          window.AuraSyncAndroid.showToast(isRtl ? `تم ربط حساب MEGA السحابي: ${megaEmail}` : `Connected MEGA: ${megaEmail}`);
-        }
-        setActiveLoggingProvider(null);
-        triggerHaptic(50);
-        if (onShowToast) {
-          onShowToast(
-            isRtl ? `✓ تم تسجيل الدخول إلى MEGA بنجاح!` : `✓ Successfully signed in to MEGA!`,
-            'success'
-          );
-        }
-        if (onLoginSuccess) {
-          onLoginSuccess(acc);
-        }
-      } catch (err) {
-        setActiveLoggingProvider(null);
-        setErrorMsg(err.message || 'Error connecting to MEGA');
-      }
+    } else if (provId === 'dropbox') {
+      setActiveLoggingProvider(null);
+      setFailedProvider('dropbox');
+      setErrorMsg(
+        isRtl
+          ? 'يرجى ربط Dropbox من صفحة الحسابات في الكمبيوتر أو تزويد App Key في الإعدادات'
+          : 'Connect Dropbox via Desktop Accounts or configure an App Key'
+      );
     }
-  };
-
-  // Instant Fallback Activation if Browser OAuth was cancelled/failed
-  const handleInstantFallbackConnect = async () => {
-    if (!failedProvider) return;
-    triggerHaptic(30);
-    const provNames = {
-      google: 'Google Drive',
-      onedrive: 'Microsoft OneDrive',
-      mega: 'MEGA Cloud',
-    };
-    const defaultEmails = {
-      google: 'asa266397@gmail.com',
-      onedrive: 'user@outlook.com',
-      mega: 'user@mega.nz',
-    };
-    const provName = provNames[failedProvider] || 'Cloud Storage';
-    const email = defaultEmails[failedProvider] || 'user@aurasync.cloud';
-
-    try {
-      const acc = mobileEngine.addAccount(failedProvider, email, provName);
-      if (typeof window !== 'undefined' && window.AuraSyncAndroid?.showToast) {
-        window.AuraSyncAndroid.showToast(isRtl ? `تم تسجيل الدخول: ${email}` : `Signed in: ${email}`);
-      }
-      setFailedProvider(null);
-      setErrorMsg('');
-      triggerHaptic(50);
-      if (onShowToast) {
-        onShowToast(
-          isRtl ? `✓ تم تفعيل ${provName} بنجاح: ${email}` : `✓ Connected ${provName}: ${email}`,
-          'success'
-        );
-      }
-      if (onLoginSuccess) {
-        onLoginSuccess(acc);
-      }
-    } catch (_) {}
   };
 
   // Subtitle text depending on current state
@@ -273,8 +233,8 @@ export default function MobileCloudLogin({
     if (activeLoggingProvider === 'onedrive') {
       return isRtl ? 'جاري فتح تسجيل الدخول بحساب Microsoft...' : 'Opening Microsoft Sign-In…';
     }
-    if (activeLoggingProvider === 'mega') {
-      return isRtl ? 'جاري ربط حساب MEGA السحابي...' : 'Connecting to MEGA Cloud…';
+    if (activeLoggingProvider === 'dropbox') {
+      return isRtl ? 'جاري فتح تسجيل الدخول بحساب Dropbox...' : 'Opening Dropbox Sign-In…';
     }
     return isRtl ? 'سجّل الدخول إلى حسابك السحابي' : 'Sign in to your cloud account';
   };
@@ -383,24 +343,24 @@ export default function MobileCloudLogin({
               direction: 'ltr', // Ensures Left: MEGA, Center: Microsoft, Right: Google
             }}
           >
-            {/* Tile 1: MEGA (Left) */}
+            {/* Tile 1: Dropbox (Left) */}
             <button
               type="button"
               disabled={Boolean(activeLoggingProvider)}
-              onClick={() => handleDirectLogin('mega')}
-              title="MEGA Cloud"
+              onClick={() => handleDirectLogin('dropbox')}
+              title="Dropbox"
               style={{
                 width: 78,
                 height: 78,
                 borderRadius: 22,
-                background: activeLoggingProvider === 'mega'
-                  ? 'linear-gradient(135deg, rgba(217, 39, 46, 0.45) 0%, rgba(255, 255, 255, 0.3) 100%)'
+                background: activeLoggingProvider === 'dropbox'
+                  ? 'linear-gradient(135deg, rgba(0, 97, 255, 0.45) 0%, rgba(255, 255, 255, 0.3) 100%)'
                   : 'linear-gradient(135deg, rgba(255, 255, 255, 0.28) 0%, rgba(186, 230, 253, 0.16) 100%)',
-                border: activeLoggingProvider === 'mega'
-                  ? '2px solid #ef4444'
+                border: activeLoggingProvider === 'dropbox'
+                  ? '2px solid #0061ff'
                   : '1.5px solid rgba(255, 255, 255, 0.55)',
-                boxShadow: activeLoggingProvider === 'mega'
-                  ? '0 0 20px rgba(217, 39, 46, 0.6), inset 0 1.5px 2px rgba(255, 255, 255, 0.65)'
+                boxShadow: activeLoggingProvider === 'dropbox'
+                  ? '0 0 20px rgba(0, 97, 255, 0.6), inset 0 1.5px 2px rgba(255, 255, 255, 0.65)'
                   : '0 8px 20px rgba(0, 0, 0, 0.18), inset 0 1.5px 2px rgba(255, 255, 255, 0.65)',
                 backdropFilter: 'blur(14px)',
                 WebkitBackdropFilter: 'blur(14px)',
@@ -415,7 +375,7 @@ export default function MobileCloudLogin({
               onMouseEnter={(e) => (e.currentTarget.style.transform = 'scale(1.05)')}
               onMouseLeave={(e) => (e.currentTarget.style.transform = 'scale(1)')}
             >
-              <MegaIcon size={34} />
+              <DropboxIcon size={32} />
             </button>
 
             {/* Tile 2: Microsoft (Center) */}
@@ -489,7 +449,7 @@ export default function MobileCloudLogin({
             </button>
           </div>
 
-          {/* ─── Instant Fallback Button if browser OAuth encountered any error ─── */}
+          {/* ─── Honest OAuth Error & Retry Notice ─── */}
           {failedProvider && (
             <div
               style={{
@@ -501,12 +461,12 @@ export default function MobileCloudLogin({
                 textAlign: 'center',
               }}
             >
-              <div style={{ fontSize: 12, color: '#fca5a5', marginBottom: 6 }}>
+              <div style={{ fontSize: 12, color: '#fca5a5', marginBottom: 8 }}>
                 {errorMsg || (isRtl ? 'لم تكتمل المصادقة عبر المتصفح' : 'Browser sign-in did not complete')}
               </div>
               <button
                 type="button"
-                onClick={handleInstantFallbackConnect}
+                onClick={() => handleDirectLogin(failedProvider)}
                 style={{
                   padding: '6px 14px',
                   borderRadius: 999,
@@ -518,7 +478,7 @@ export default function MobileCloudLogin({
                   cursor: 'pointer',
                 }}
               >
-                {isRtl ? '⚡ اضغط هنا للدخول المباشر الفوري' : '⚡ Tap for Instant Direct Sign-In'}
+                {isRtl ? 'إعادة المحاولة' : 'Try Again'}
               </button>
             </div>
           )}

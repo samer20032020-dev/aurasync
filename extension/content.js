@@ -22,7 +22,7 @@
       <div class="aurasync-card">
         <div class="aurasync-shield">🛡️</div>
         <h2 class="aurasync-title">صفحة محمية</h2>
-        <span class="aurasync-domain-badge">${domain || window.location.hostname}</span>
+        <span class="aurasync-domain-badge" id="aurasync-domain-text"></span>
         <p class="aurasync-subtitle">أدخل رمز الدخول (PIN) لفتح هذه الصفحة ومتابعة التصفح</p>
         <div class="aurasync-dots" id="aurasync-dots-container">
           ${dotsHtml}
@@ -44,6 +44,9 @@
         <div class="aurasync-error" id="aurasync-error-msg"></div>
       </div>
     `;
+
+    const domainEl = overlayEl.querySelector('#aurasync-domain-text');
+    if (domainEl) domainEl.textContent = domain || window.location.hostname || '';
 
     document.documentElement.appendChild(overlayEl);
 

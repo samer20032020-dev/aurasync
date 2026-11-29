@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { Readable } = require('stream');
 
 const ROOT_BACKUP_FOLDER_NAME = 'AuraSync';
+const LEGACY_ROOT_BACKUP_FOLDER_NAME = 'My Secure Cloud Backup';
 const EMPTY_SHA256 = crypto.createHash('sha256').update('').digest('hex');
 
 function hmacSha256(key, data) {

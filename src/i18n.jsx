@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useMemo, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useMemo } from 'react';
 
 export const translations = {
   ar: {
@@ -97,16 +97,9 @@ export const translations = {
     'folders.windowsBadge': 'وسام نظام Windows مفعل',
     'folders.subtitle': 'مراقبة حية ورفع تلقائي لـ Google Drive مع شارة زرقاء وهالة مخصصة على المجلد في Windows',
     'folders.add': 'إضافة مجلد للمراقبة',
-    'folders.emptyTitle': 'لم تتم إضافة أي مجلدات أو ملفات بعد',
-    'folders.emptyDesc': 'اختر أو اسحب أي مجلد أو ملفات من جهازك، وسيبدأ AuraSync فوراً بحمايتها ونسخها سحابياً.',
-    'folders.emptyButton': 'تحديد مجلد للمزامنة',
-    'folders.emptyFilesButton': 'تحديد ملفات للمزامنة',
-    'folders.dragDropDirectHint': 'أو اسحب وأفلت أي ملفات أو مجلدات مباشرة هنا للمزامنة الفورية ⚡',
-    'files.addFolder': 'إضافة مجلد للمزامنة',
-    'files.addFiles': 'إضافة ملفات للمزامنة',
-    'files.addFilesTip': 'مزامنة ملفات فردية (صوتيات MP3، صور، فيديو، ملفات EXE، مستندات، إلخ)',
-    'files.dragDropTitle': 'أفلت الملفات أو المجلدات هنا للمزامنة الفورية',
-    'files.dragDropSub': 'يدعم كافة صيغ الملفات (صوتيات MP3، فيديوهات، صور، برامج EXE، مستندات، أو مجلدات كاملة)',
+    'folders.emptyTitle': 'لم تتم إضافة أي مجلدات بعد',
+    'folders.emptyDesc': 'اختر أي مجلد من جهاز الكمبيوتر، وسيبدأ AuraSync فوراً بنسخه وحمايته على Google Drive.',
+    'folders.emptyButton': 'تحديد مجلد من الكمبيوتر',
     'folders.paused': 'متوقف مؤقتاً',
     'folders.watching': 'مراقبة نشطة',
     'folders.tagged': 'موسوم في Windows',
@@ -697,7 +690,9 @@ export const translations = {
     'notify.failedTitle': 'AuraSync — فشل الرفع',
     'notify.failedBody': 'فشل رفع الملف: {name}',
     'notify.quotaTitle': 'AuraSync — المساحة ممتلئة',
-    'notify.quotaBody': 'مساحة Google Drive ممتلئة، تم إيقاف الرفع مؤقتاً.'
+    'notify.quotaBody': 'مساحة Google Drive ممتلئة، تم إيقاف الرفع مؤقتاً.',
+    'vault.title': 'الخزنة السرية وحارس المتصفح',
+    'vault.subtitle': 'تشفير AES-256 للملفات الخاصة وحماية فورية للمتصفح بالرقم السري'
   },
 
   en: {
@@ -795,16 +790,10 @@ export const translations = {
     'folders.title': 'Monitored Folders • Monitored Folders',
     'folders.windowsBadge': 'Windows badge active',
     'folders.subtitle': 'Live monitoring with automatic Google Drive upload and a blue icon + halo on the folder in Windows',
-    'folders.emptyTitle': 'No folders or files added yet',
-    'folders.emptyDesc': 'Select or drag any folder or individual files from your device, and AuraSync will immediately protect and sync them to cloud.',
-    'folders.emptyButton': 'Select Folder to Sync',
-    'folders.emptyFilesButton': 'Select Files to Sync',
-    'folders.dragDropDirectHint': 'Or drag and drop any files or folders directly here for instant sync ⚡',
-    'files.addFolder': 'Add Folder to Sync',
-    'files.addFiles': 'Add Files to Sync',
-    'files.addFilesTip': 'Sync individual files (MP3 audio, video, photos, EXE binaries, docs, etc.)',
-    'files.dragDropTitle': 'Drop Files or Folders Here for Instant Sync',
-    'files.dragDropSub': 'Supports all file formats (MP3 audio, videos, photos, EXE programs, docs, or full folders)',
+    'folders.add': 'Add folder to monitor',
+    'folders.emptyTitle': 'No folders added yet',
+    'folders.emptyDesc': 'Pick any folder on your computer and AuraSync will immediately back it up and protect it on Google Drive.',
+    'folders.emptyButton': 'Select a folder',
     'folders.paused': 'Paused',
     'folders.watching': 'Monitoring active',
     'folders.tagged': 'Tagged in Windows',
@@ -1395,7 +1384,9 @@ export const translations = {
     'notify.failedTitle': 'AuraSync — Upload failed',
     'notify.failedBody': 'Failed to upload file: {name}',
     'notify.quotaTitle': 'AuraSync — Storage full',
-    'notify.quotaBody': 'Google Drive is full, uploads have been paused.'
+    'notify.quotaBody': 'Google Drive is full, uploads have been paused.',
+    'vault.title': 'Secret Vault & Browser Guard',
+    'vault.subtitle': 'AES-256 encrypted file vault and instant PIN browser protection'
   }
 };
 
@@ -1414,82 +1405,32 @@ const I18nContext = createContext({
   lang: 'ar',
   language: 'ar',
   dir: 'rtl',
-  t: (key, vars) => translate('ar', key, vars),
-  setLanguage: () => {}
+  setLanguage: () => {},
+  t: (key, vars) => translate('ar', key, vars)
 });
 
-export function I18nProvider({ lang: propLang = 'ar', onLanguageChange, children }) {
-  const [currentLang, setCurrentLang] = useState(() => {
-    try {
-      if (typeof window !== 'undefined') {
-        const direct = localStorage.getItem('aurasync_language');
-        if (direct === 'en' || direct === 'ar') return direct;
-        const mobileSettings = localStorage.getItem('aurasync_mobile_settings');
-        if (mobileSettings) {
-          const parsed = JSON.parse(mobileSettings);
-          if (parsed?.language === 'en' || parsed?.language === 'ar') return parsed.language;
-        }
-      }
-    } catch (_) {}
-    return propLang || 'ar';
-  });
+export function I18nProvider({ lang = 'ar', onLanguageChange, children }) {
+  const [activeLang, setActiveLang] = React.useState(lang);
 
-  // If prop explicitly changes from outside, sync state
-  useEffect(() => {
-    if (propLang && (propLang === 'ar' || propLang === 'en') && propLang !== currentLang) {
-      setCurrentLang(propLang);
+  React.useEffect(() => {
+    setActiveLang(lang);
+  }, [lang]);
+
+  const setLanguage = React.useCallback((nextLang) => {
+    const clean = nextLang === 'en' ? 'en' : 'ar';
+    setActiveLang(clean);
+    if (typeof onLanguageChange === 'function') {
+      onLanguageChange(clean);
     }
-  }, [propLang]);
-
-  // Sync DOM attributes
-  useEffect(() => {
-    if (typeof document !== 'undefined') {
-      document.documentElement.setAttribute('lang', currentLang);
-      document.documentElement.setAttribute('dir', currentLang === 'en' ? 'ltr' : 'rtl');
-    }
-  }, [currentLang]);
-
-  const setLanguage = useCallback((newLang) => {
-    const l = newLang === 'en' ? 'en' : 'ar';
-    setCurrentLang(l);
-    try {
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('aurasync_language', l);
-        const mobileSettings = localStorage.getItem('aurasync_mobile_settings');
-        if (mobileSettings) {
-          const parsed = JSON.parse(mobileSettings);
-          parsed.language = l;
-          localStorage.setItem('aurasync_mobile_settings', JSON.stringify(parsed));
-        }
-        window.dispatchEvent(new CustomEvent('aurasync_language_changed', { detail: l }));
-      }
-      if (typeof document !== 'undefined') {
-        document.documentElement.setAttribute('lang', l);
-        document.documentElement.setAttribute('dir', l === 'en' ? 'ltr' : 'rtl');
-      }
-    } catch (_) {}
-    if (onLanguageChange) onLanguageChange(l);
   }, [onLanguageChange]);
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const handleLangEvent = (e) => {
-      const l = e?.detail;
-      if ((l === 'ar' || l === 'en') && l !== currentLang) {
-        setCurrentLang(l);
-      }
-    };
-    window.addEventListener('aurasync_language_changed', handleLangEvent);
-    return () => window.removeEventListener('aurasync_language_changed', handleLangEvent);
-  }, [currentLang]);
-
   const value = useMemo(() => ({
-    lang: currentLang,
-    language: currentLang,
-    dir: currentLang === 'en' ? 'ltr' : 'rtl',
-    t: (key, vars) => translate(currentLang, key, vars),
-    setLanguage
-  }), [currentLang, setLanguage]);
+    lang: activeLang,
+    language: activeLang,
+    dir: activeLang === 'en' ? 'ltr' : 'rtl',
+    setLanguage,
+    t: (key, vars) => translate(activeLang, key, vars)
+  }), [activeLang, setLanguage]);
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }
@@ -1499,12 +1440,5 @@ export function useI18n() {
 }
 
 export function useTranslation() {
-  const ctx = useContext(I18nContext);
-  return {
-    t: ctx.t,
-    language: ctx.language || ctx.lang || 'ar',
-    lang: ctx.language || ctx.lang || 'ar',
-    dir: ctx.dir || (ctx.language === 'en' ? 'ltr' : 'rtl'),
-    setLanguage: ctx.setLanguage
-  };
+  return useContext(I18nContext);
 }

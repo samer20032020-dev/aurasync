@@ -13,9 +13,9 @@ export default function CloudInstaller() {
   const [step, setStep] = useState(1); // 1: Ready, 2: Installing, 3: Completed
   const [progress, setProgress] = useState(0);
   const [statusText, setStatusText] = useState('جاهز للبدء');
-  const [installPath, setInstallPath] = useState('C:\\Users\\samer\\AppData\\Local\\Programs\\AuraSync');
+  const [installPath, setInstallPath] = useState('AuraSync');
   const [errorText, setErrorText] = useState(null);
-  const [version, setVersion] = useState('1.7.105');
+  const [version, setVersion] = useState('1.7.107');
   const [isAutoUpdate, setIsAutoUpdate] = useState(false);
   const unsubscribeRef = useRef(null);
   const intervalRef = useRef(null);
