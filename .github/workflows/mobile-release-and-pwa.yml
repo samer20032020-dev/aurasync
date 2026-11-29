@@ -68,6 +68,13 @@ jobs:
           MOBILE_VER=$(node -e "console.log(JSON.parse(require('fs').readFileSync('package.json','utf8')).mobileVersion)")
           TAG="v${MOBILE_VER}"
           echo "Publishing Mobile release ${TAG}..."
+          cat > /tmp/mobile-notes.md <<EOF
+          ### AuraSync Mobile ${TAG} (Android APK + Free iPhone PWA)
+          * Ultra-lightweight UI optimized for low-end ("potato") Android & iOS phones (no continuous blur repaints, progressive gallery grid).
+          * Free iPhone (iOS) Web App PWA ready at: https://samer20032020-dev.github.io/aurasync/mobile/?mobile=1
+          * Real OAuth2 PKCE + Google Drive / OneDrive / Dropbox integration inside aurasync-mobile.
+          EOF
+          sed -i 's/^          //' /tmp/mobile-notes.md
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${TAG}" \
               "release/mobile/AuraSync-v${MOBILE_VER}.apk" \
@@ -80,10 +87,7 @@ jobs:
               --repo "${GITHUB_REPOSITORY}" \
               --target main \
               --title "AuraSync Mobile ${TAG}" \
-              --notes "### AuraSync Mobile ${TAG} (Android APK + Free iPhone PWA)
-- تطبيق خفيف وسريع يعمل بسلاسة على الهواتف الضعيفة والمتوسطة (بدون blur ثقيل ومع تحميل تدريجي للصور).
-- يدعم الآن التشغيل مجاناً على الآيفون (iPhone iOS) عبر Safari -> مشاركة -> إضافة للشاشة الرئيسية.
-- رابط تطبيق الآيفون والويب المجاني: https://samer20032020-dev.github.io/aurasync/mobile/"
+              --notes-file /tmp/mobile-notes.md
           fi
 
       - name: Prepare GitHub Pages site + Free iPhone PWA (/mobile/)
@@ -91,6 +95,10 @@ jobs:
           mkdir -p pages-out/mobile
           cp -r website/* pages-out/
           cp -r dist/* pages-out/mobile/
+          cp release/AuraSync.apk pages-out/AuraSync.apk
+          sed -i 's|\.\./AuraSync\.apk|./AuraSync.apk|g' pages-out/index.html
+          sed -i "s|\.\./AuraSync-Setup\.exe|https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/AuraSync-Setup.exe|g" pages-out/index.html
+          sed -i "s|\.\./AuraSync-Portable\.exe|https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/AuraSync-Portable.exe|g" pages-out/index.html
           touch pages-out/.nojekyll
 
       - name: Deploy Website + Free iPhone PWA to gh-pages
