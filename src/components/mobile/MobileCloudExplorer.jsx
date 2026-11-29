@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from '../../i18n';
 import { mobileEngine, AURASYNC_MOBILE_FOLDER } from '../../mobile/mobileEngine';
 
@@ -19,6 +19,7 @@ export default function MobileCloudExplorer({
   const [uploadProgress, setUploadProgress] = useState(0);
 
   const [isSyncing, setIsSyncing] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(45);
 
   const triggerHaptic = useCallback((ms = 15) => {
     try {
@@ -183,19 +184,35 @@ export default function MobileCloudExplorer({
     }
   };
 
-  // Filtered files
-  const filteredFiles = files.filter(f => {
-    const nameMatch = (f.name || '').toLowerCase().includes(searchQuery.toLowerCase());
-    if (!nameMatch) return false;
-    if (activeFilter === 'photos') return f.type === 'image';
-    if (activeFilter === 'videos') return f.type === 'video';
-    if (activeFilter === 'audio') return f.type === 'audio';
-    if (activeFilter === 'docs') return f.type === 'doc';
-    return true;
-  });
+  // Memoized filtering & counts for instant rendering even with thousands of files on low-end devices
+  const { filteredFiles, counts } = useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    let photos = 0;
+    let videos = 0;
+    let docs = 0;
+    const matched = [];
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (f.type === 'image') photos++;
+      else if (f.type === 'video') videos++;
+      else if (f.type === 'doc') docs++;
+
+      if (q && !(f.name || '').toLowerCase().includes(q)) continue;
+      if (activeFilter === 'photos' && f.type !== 'image') continue;
+      if (activeFilter === 'videos' && f.type !== 'video') continue;
+      if (activeFilter === 'audio' && f.type !== 'audio') continue;
+      if (activeFilter === 'docs' && f.type !== 'doc') continue;
+      matched.push(f);
+    }
+    return { filteredFiles: matched, counts: { all: files.length, photos, videos, docs } };
+  }, [files, searchQuery, activeFilter]);
+
+  useEffect(() => {
+    setVisibleCount(45);
+  }, [activeFilter, searchQuery]);
 
   const colors = {
-    card: isDark ? 'rgba(15,20,40,0.88)' : '#ffffff',
+    card: isDark ? '#0f1428' : '#ffffff',
     border: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(226,232,240,0.9)',
     text: isDark ? '#f8fafc' : '#0f172a',
     textMuted: isDark ? '#94a3b8' : '#64748b',
@@ -205,10 +222,10 @@ export default function MobileCloudExplorer({
   };
 
   const filterChips = [
-    { id: 'all',    ar: 'الكل',       en: 'All',    count: files.length },
-    { id: 'photos', ar: 'الصور',      en: 'Photos', count: files.filter(f => f.type === 'image').length },
-    { id: 'videos', ar: 'الفيديوهات', en: 'Videos', count: files.filter(f => f.type === 'video').length },
-    { id: 'docs',   ar: 'المستندات',  en: 'Docs',   count: files.filter(f => f.type === 'doc').length },
+    { id: 'all',    ar: 'الكل',       en: 'All',    count: counts.all },
+    { id: 'photos', ar: 'الصور',      en: 'Photos', count: counts.photos },
+    { id: 'videos', ar: 'الفيديوهات', en: 'Videos', count: counts.videos },
+    { id: 'docs',   ar: 'المستندات',  en: 'Docs',   count: counts.docs },
   ];
 
   return (
@@ -399,41 +416,46 @@ export default function MobileCloudExplorer({
           </button>
         </div>
       ) : (
-        /* Files Grid (Google Photos Experience) */
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(3, 1fr)',
-          gap: 6,
-        }}>
-          {filteredFiles.map(file => {
-            const isImage = file.type === 'image';
-            const isVideo = file.type === 'video';
+        /* Progressive Windowed Grid for low-RAM potato phones */
+        <>
+          <div style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(3, 1fr)',
+            gap: 6,
+          }}>
+            {filteredFiles.slice(0, visibleCount).map(file => {
+              const isImage = file.type === 'image';
+              const isVideo = file.type === 'video';
 
-            return (
-              <div
-                key={file.id}
-                onClick={() => {
-                  triggerHaptic(12);
-                  setSelectedFile(file);
-                }}
-                style={{
-                  position: 'relative',
-                  aspectRatio: '1 / 1',
-                  borderRadius: 12,
-                  background: colors.tileBg,
-                  overflow: 'hidden',
-                  cursor: 'pointer',
-                  border: `1px solid ${colors.border}`,
-                }}
-              >
-                {/* Image / Thumbnail Preview */}
-                {isImage && file.preview ? (
-                  <img
-                    src={file.preview}
-                    alt={file.name}
-                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                  />
-                ) : (
+              return (
+                <div
+                  key={file.id}
+                  onClick={() => {
+                    triggerHaptic(12);
+                    setSelectedFile(file);
+                  }}
+                  style={{
+                    position: 'relative',
+                    aspectRatio: '1 / 1',
+                    borderRadius: 12,
+                    background: colors.tileBg,
+                    overflow: 'hidden',
+                    cursor: 'pointer',
+                    border: `1px solid ${colors.border}`,
+                    contentVisibility: 'auto',
+                    containIntrinsicSize: '120px',
+                  }}
+                >
+                  {/* Image / Thumbnail Preview */}
+                  {isImage && file.preview ? (
+                    <img
+                      src={file.preview}
+                      alt={file.name}
+                      loading="lazy"
+                      decoding="async"
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
+                  ) : (
                   <div style={{
                     width: '100%', height: '100%',
                     display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
@@ -500,15 +522,40 @@ export default function MobileCloudExplorer({
               </div>
             );
           })}
-        </div>
+          </div>
+          {filteredFiles.length > visibleCount && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(15);
+                setVisibleCount((prev) => prev + 45);
+              }}
+              style={{
+                width: '100%',
+                marginTop: 12,
+                padding: '11px',
+                borderRadius: 14,
+                background: colors.card,
+                border: `1px solid ${colors.border}`,
+                color: colors.accent,
+                fontSize: 12,
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              {isRtl
+                ? `عرض المزيد (${Math.min(45, filteredFiles.length - visibleCount)} متبقي: ${filteredFiles.length - visibleCount})`
+                : `Show More (${filteredFiles.length - visibleCount} remaining)`}
+            </button>
+          )}
+        </>
       )}
 
       {/* ── File Preview Modal / Sheet ───────────────────────────────── */}
       {selectedFile && (
         <div style={{
           position: 'fixed', inset: 0, zIndex: 85,
-          background: 'rgba(0,0,0,0.7)',
-          backdropFilter: 'blur(10px)',
+          background: 'rgba(0,0,0,0.78)',
           display: 'flex', alignItems: 'flex-end', justifyContent: 'center',
         }}>
           <div style={{

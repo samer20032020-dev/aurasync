@@ -18,6 +18,24 @@ import DisasterRecoveryModal from './components/DisasterRecoveryModal';
 import { I18nProvider, translate } from './i18n';
 import { Info, CheckCircle2, AlertCircle, ShieldCheck, ArrowLeftRight, X, Trash2, Cloud, CloudCog, CloudOff, Loader2, Check, FolderCog, Flame } from 'lucide-react';
 
+function detectInitialMobileMode() {
+  if (typeof window === 'undefined') return false;
+  if (window.AuraSyncAndroid) return true;
+  if (window.location.search.includes('mobile=1') || window.location.hash === '#mobile') return true;
+  if (window.electronAPI) {
+    try {
+      return localStorage.getItem('aurasync_mobile_mode') === 'true';
+    } catch (_) {
+      return false;
+    }
+  }
+  try {
+    const stored = localStorage.getItem('aurasync_mobile_mode');
+    if (stored !== null) return stored === 'true';
+  } catch (_) {}
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || window.innerWidth < 768;
+}
+
 export default function App() {
   const isInstaller =
     typeof window !== 'undefined' &&
@@ -28,6 +46,47 @@ export default function App() {
   if (isInstaller) {
     return <Suspense fallback={<div className="p-8 text-center">Loading…</div>}><CloudInstaller /></Suspense>;
   }
+
+  const [isMobileMode, setIsMobileMode] = useState(detectInitialMobileMode);
+  const [mobileLang, setMobileLang] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('aurasync_mobile_settings') || '{}').language || 'ar';
+    } catch (_) {
+      return 'ar';
+    }
+  });
+
+  if (isMobileMode) {
+    return (
+      <I18nProvider
+        lang={mobileLang}
+        onLanguageChange={(nextLang) => {
+          setMobileLang(nextLang);
+          if (window.electronAPI?.saveSetting) {
+            window.electronAPI.saveSetting('language', nextLang).catch(() => {});
+          }
+        }}
+      >
+        <Suspense fallback={<div style={{ minHeight: '100vh', background: '#060810', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13 }}>AuraSync…</div>}>
+          <MobileApp
+            version="1.0.67"
+            onSwitchToDesktop={window.electronAPI ? () => {
+              setIsMobileMode(false);
+              try { localStorage.setItem('aurasync_mobile_mode', 'false'); } catch (_) {}
+            } : null}
+          />
+        </Suspense>
+      </I18nProvider>
+    );
+  }
+
+  return <DesktopAppShell onEnterMobileMode={() => {
+    setIsMobileMode(true);
+    try { localStorage.setItem('aurasync_mobile_mode', 'true'); } catch (_) {}
+  }} />;
+}
+
+function DesktopAppShell({ onEnterMobileMode }) {
 
   const [folders, setFolders] = useState([]);
   const [stats, setStats] = useState({
@@ -848,47 +907,9 @@ export default function App() {
 
   const hasAccounts = providers.some((p) => p.connected);
 
-  const [isMobileMode, setIsMobileMode] = useState(() => {
-    if (typeof window !== 'undefined') {
-      if (window.AuraSyncAndroid) return true;
-      const stored = localStorage.getItem('aurasync_mobile_mode');
-      if (stored !== null) return stored === 'true';
-      return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || window.innerWidth < 768;
-    }
-    return false;
-  });
-
   const toastIcon = toast?.type === 'error' ? AlertCircle : toast?.type === 'success' ? CheckCircle2 : Info;
   const ToastIcon = toastIcon;
   const toastColor = toast?.type === 'error' ? 'var(--danger)' : toast?.type === 'success' ? 'var(--success)' : 'var(--accent)';
-
-  if (isMobileMode) {
-    return (
-      <I18nProvider
-        lang={settings.language || 'ar'}
-        onLanguageChange={(nextLang) => persistSetting('language', nextLang)}
-      >
-        <Suspense fallback={<div className="p-8 text-center text-white bg-black min-h-screen flex items-center justify-center">Loading AuraSync Mobile...</div>}>
-          <MobileApp
-            version="1.0.66"
-            accounts={providers}
-            storage={{
-              google: providers.find((p) => p.id === 'google')?.storage,
-              onedrive: providers.find((p) => p.id === 'onedrive')?.storage
-            }}
-            stats={stats}
-            files={[]}
-            onTriggerSync={handleSyncAll}
-            onSwitchToDesktop={() => {
-              setIsMobileMode(false);
-              localStorage.setItem('aurasync_mobile_mode', 'false');
-            }}
-            isSyncing={isSyncing}
-          />
-        </Suspense>
-      </I18nProvider>
-    );
-  }
 
   return (
     <I18nProvider lang={settings.language || 'ar'}>
@@ -930,10 +951,7 @@ export default function App() {
                 onOpenSearch={() => setSearchOpen(true)}
                 updateInfo={updateInfo}
                 onOpenUpdate={() => setShowUpdateModal(true)}
-                onToggleMobileMode={() => {
-                  setIsMobileMode(true);
-                  try { localStorage.setItem('aurasync_mobile_mode', 'true'); } catch (_) {}
-                }}
+                onToggleMobileMode={onEnterMobileMode}
               />
 
           <main

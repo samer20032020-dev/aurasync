@@ -122,12 +122,18 @@ public class MainActivity extends Activity {
         settings.setDisplayZoomControls(false);
         settings.setSupportZoom(false);
         settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        settings.setSaveFormData(false);
+        settings.setGeolocationEnabled(false);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
 
-        webView.setBackgroundColor(Color.parseColor("#090a0f"));
+        webView.setBackgroundColor(Color.parseColor("#060810"));
+        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        webView.setVerticalScrollBarEnabled(false);
+        webView.setHorizontalScrollBarEnabled(false);
 
         // Register Native JavaScript Bridge
         webView.addJavascriptInterface(new AuraSyncAndroidBridge(), "AuraSyncAndroid");

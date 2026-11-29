@@ -45,7 +45,7 @@ const ShareTabIcon = ({ active }) => (
 );
 
 export default function MobileApp({
-  version = '1.0.66',
+  version = '1.0.67',
   accounts = [],
   storage = {},
   stats = {},
@@ -72,6 +72,16 @@ export default function MobileApp({
       return 'dark';
     }
   });
+  const [liteMode, setLiteMode] = useState(() => Boolean(mobileEngine.settings.liteMode));
+
+  useEffect(() => {
+    const unsub = mobileEngine.subscribe((ev, data) => {
+      if (ev === 'settings_updated' && data && typeof data.liteMode === 'boolean') {
+        setLiteMode(data.liteMode);
+      }
+    });
+    return unsub;
+  }, []);
 
   // Permission prompt on startup
   const [showPermPrompt, setShowPermPrompt] = useState(false);
@@ -291,7 +301,6 @@ export default function MobileApp({
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
         padding: '14px 18px 12px',
         background: colors.headerBg,
-        backdropFilter: 'blur(24px)',
         borderBottom: `1px solid ${colors.border}`,
       }}>
         {/* Brand */}
@@ -395,7 +404,7 @@ export default function MobileApp({
       {/* ── Main View (Render Active Tab) ─────────────────────────────────── */}
       <main style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', paddingBottom: 88, position: 'relative', zIndex: 10 }}>
         <div style={{ maxWidth: 480, margin: '0 auto', padding: '16px 16px 0' }}>
-          <div key={activeTab} style={{ animation: 'pageFadeIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) both' }}>
+          <div key={activeTab} style={{ animation: liteMode ? 'none' : 'pageFadeIn 0.2s ease-out both' }}>
             {activeTab === 'home' && (
               <MobileHome
                 version={version}
@@ -438,8 +447,7 @@ export default function MobileApp({
       {isLocked && (
         <div style={{
           position: 'fixed', inset: 0, zIndex: 100,
-          background: isDark ? 'rgba(5,7,15,0.98)' : 'rgba(248,250,252,0.98)',
-          backdropFilter: 'blur(36px)',
+          background: isDark ? '#05070f' : '#f8fafc',
           display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
           padding: '24px 20px', textAlign: 'center', overflowY: 'auto',
         }}>
@@ -651,8 +659,7 @@ export default function MobileApp({
       {showPermPrompt && !isLocked && (
         <div style={{
           position: 'fixed', inset: 0, zIndex: 90,
-          background: 'rgba(0,0,0,0.65)',
-          backdropFilter: 'blur(8px)',
+          background: 'rgba(0,0,0,0.75)',
           display: 'flex', alignItems: 'flex-end', justifyContent: 'center',
         }}>
           <div style={{
@@ -661,8 +668,8 @@ export default function MobileApp({
             borderTopLeftRadius: 28, borderTopRightRadius: 28,
             padding: '24px 20px',
             border: `1px solid ${colors.border}`,
-            boxShadow: '0 -8px 40px rgba(0,0,0,0.4)',
-            animation: 'slideUpSheet 0.3s cubic-bezier(0.16,1,0.3,1) both',
+            boxShadow: '0 -8px 28px rgba(0,0,0,0.4)',
+            animation: liteMode ? 'none' : 'slideUpSheet 0.24s ease-out both',
           }}>
             <div style={{ width: 40, height: 4, borderRadius: 99, background: colors.border, margin: '0 auto 16px' }}/>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
@@ -717,9 +724,8 @@ export default function MobileApp({
           padding: '12px 16px', borderRadius: 16,
           background: toastBg[toast.type] || toastBg.info,
           border: `1px solid ${toastBorder[toast.type] || toastBorder.info}`,
-          backdropFilter: 'blur(20px)',
-          boxShadow: '0 8px 30px rgba(0,0,0,0.35)',
-          animation: 'slideUpSheet 0.25s cubic-bezier(0.16,1,0.3,1)',
+          boxShadow: '0 6px 20px rgba(0,0,0,0.35)',
+          animation: liteMode ? 'none' : 'slideUpSheet 0.2s ease-out',
         }}>
           <div style={{
             width: 8, height: 8, borderRadius: '50%',
@@ -737,7 +743,6 @@ export default function MobileApp({
         position: 'fixed', bottom: 0, left: 0, right: 0, zIndex: 40,
         maxWidth: 480, margin: '0 auto',
         background: colors.navBg,
-        backdropFilter: 'blur(32px)',
         borderTop: `1px solid ${colors.border}`,
         paddingBottom: 'env(safe-area-inset-bottom, 6px)',
       }}>

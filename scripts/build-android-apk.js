@@ -17,7 +17,11 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync, execSync } = require('child_process');
 
+const IS_WIN = process.platform === 'win32';
+const PATH_SEP = IS_WIN ? ';' : ':';
+
 function getShortPath(p) {
+  if (!IS_WIN) return p;
   try {
     return execSync(`cmd.exe /c "for %I in (\"${p}\") do @echo %~sI"`, { encoding: 'utf8', windowsHide: true }).trim();
   } catch (_) {
@@ -45,26 +49,33 @@ console.log(`\n==================================================`);
 console.log(`📱 AuraSync Android Mobile APK Builder v${VERSION} (Code: ${VERSION_CODE})`);
 console.log(`==================================================`);
 
-// 1. Detect Java Home & Tools dynamically
+// 1. Detect Java Home & Tools dynamically (Windows & Linux)
 function getJavaTools() {
-  const candidates = [process.env.JAVA_HOME].filter(Boolean);
+  const javacName = IS_WIN ? 'javac.exe' : 'javac';
+  const jarName = IS_WIN ? 'jar.exe' : 'jar';
+  const keytoolName = IS_WIN ? 'keytool.exe' : 'keytool';
+  const candidates = [process.env.JAVA_HOME, process.env.JAVA_HOME_17_X64].filter(Boolean);
 
   try {
-    const whereOut = execSync('where javac', { encoding: 'utf8', windowsHide: true }).trim();
-    for (const line of whereOut.split(/\r?\n/)) {
+    const locateCmd = IS_WIN ? 'where javac' : 'which javac';
+    const locateOut = execSync(locateCmd, { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    for (const line of locateOut.split(/\r?\n/)) {
       const p = line.trim();
-      if (p) candidates.push(path.dirname(path.dirname(p)));
+      if (p) candidates.push(path.dirname(path.dirname(fs.realpathSync(p))));
     }
   } catch (_) {}
 
-  const roots = [
-    'C:\\Program Files\\Eclipse Adoptium',
-    'C:\\Program Files\\Java',
-    'C:\\Program Files\\Microsoft',
-    'C:\\Program Files\\Android\\Android Studio',
-    path.join(process.env.USERPROFILE || '', 'Desktop', 'SDN Program', 'tools', 'jdk17'),
-    path.join(process.env.USERPROFILE || '', 'Desktop', 'SDN Program', 'tools')
-  ];
+  const roots = IS_WIN
+    ? [
+        'C:\\Program Files\\Eclipse Adoptium',
+        'C:\\Program Files\\Java',
+        'C:\\Program Files\\Microsoft',
+        'C:\\Program Files\\Android\\Android Studio',
+        path.join(process.env.USERPROFILE || '', 'Desktop', 'SDN Program', 'tools', 'jdk17'),
+        path.join(process.env.USERPROFILE || '', 'Desktop', 'SDN Program', 'tools')
+      ]
+    : ['/usr/lib/jvm', '/opt/java'];
+
   for (const r of roots) {
     if (!fs.existsSync(r)) continue;
     candidates.push(r);
@@ -77,31 +88,31 @@ function getJavaTools() {
 
   let javaHome = null;
   for (const c of candidates) {
-    if (c && fs.existsSync(path.join(c, 'bin', 'javac.exe'))) {
+    if (c && fs.existsSync(path.join(c, 'bin', javacName))) {
       javaHome = c;
       break;
     }
   }
 
   if (!javaHome) {
-    throw new Error('Fatal: JDK 17 (javac.exe) not found on system.');
+    throw new Error('Fatal: JDK 17 (javac) not found on system.');
   }
 
   return {
     javaHome,
-    javac: path.join(javaHome, 'bin', 'javac.exe'),
-    jar: path.join(javaHome, 'bin', 'jar.exe'),
-    keytool: path.join(javaHome, 'bin', 'keytool.exe')
+    javac: path.join(javaHome, 'bin', javacName),
+    jar: path.join(javaHome, 'bin', jarName),
+    keytool: path.join(javaHome, 'bin', keytoolName)
   };
 }
 
-// 2. Detect Android SDK & Tools
+// 2. Detect Android SDK & Tools (Windows & Linux)
 function getAndroidTools() {
   const sdkRoots = [
     process.env.ANDROID_HOME,
     process.env.ANDROID_SDK_ROOT,
-    path.join(process.env.LOCALAPPDATA || '', 'Android', 'Sdk'),
-    'C:\\Users\\samer\\AppData\\Local\\Android\\Sdk'
+    IS_WIN ? path.join(process.env.LOCALAPPDATA || '', 'Android', 'Sdk') : '/usr/local/lib/android/sdk',
+    path.join(process.env.HOME || process.env.USERPROFILE || '', 'Android', 'Sdk')
   ].filter(Boolean);
 
   let sdkRoot = null;
@@ -116,16 +127,16 @@ function getAndroidTools() {
     throw new Error('Fatal: Android SDK directory not found.');
   }
 
-  // Find build tools (prefer 35.0.0 or 34.0.0)
+  // Find build tools (prefer 35/34)
   const buildToolsDir = path.join(sdkRoot, 'build-tools');
   const availableVersions = fs.existsSync(buildToolsDir) ? fs.readdirSync(buildToolsDir).sort().reverse() : [];
   if (availableVersions.length === 0) {
     throw new Error('Fatal: No Android build-tools found in ' + buildToolsDir);
   }
-  const chosenVersion = availableVersions[0];
+  const chosenVersion = availableVersions.find((v) => v.startsWith('34.')) || availableVersions[0];
   const buildTools = path.join(buildToolsDir, chosenVersion);
 
-  // Find android.jar (prefer android-34 or 35)
+  // Find android.jar (prefer android-34 or latest)
   const platformsDir = path.join(sdkRoot, 'platforms');
   const platforms = fs.existsSync(platformsDir) ? fs.readdirSync(platformsDir).sort().reverse() : [];
   if (platforms.length === 0) {
@@ -138,10 +149,10 @@ function getAndroidTools() {
     sdkRoot,
     buildTools,
     androidJar,
-    aapt2: path.join(buildTools, 'aapt2.exe'),
-    d8: path.join(buildTools, 'd8.bat'),
-    zipalign: path.join(buildTools, 'zipalign.exe'),
-    apksigner: path.join(buildTools, 'apksigner.bat')
+    aapt2: path.join(buildTools, IS_WIN ? 'aapt2.exe' : 'aapt2'),
+    d8: path.join(buildTools, IS_WIN ? 'd8.bat' : 'd8'),
+    zipalign: path.join(buildTools, IS_WIN ? 'zipalign.exe' : 'zipalign'),
+    apksigner: path.join(buildTools, IS_WIN ? 'apksigner.bat' : 'apksigner')
   };
 }
 
@@ -154,7 +165,7 @@ console.log(`Android Target JAR: ${androidTools.androidJar}`);
 const ENV = {
   ...process.env,
   JAVA_HOME: javaTools.javaHome,
-  PATH: `${path.join(javaTools.javaHome, 'bin')};${process.env.PATH}`
+  PATH: `${path.join(javaTools.javaHome, 'bin')}${PATH_SEP}${process.env.PATH}`
 };
 
 // 3. Ensure Release Keystore exists
@@ -285,8 +296,14 @@ const allClassFiles = fs.readdirSync(path.join(STAGING, 'classes', 'com', 'auras
   .filter((f) => f.endsWith('.class'))
   .map((f) => path.join(STAGING, 'classes', 'com', 'aurasync', 'mobile', f));
 
-execFileSync('cmd.exe', [
-  '/c', androidTools.d8,
+const runScriptTool = (toolPath, args, opts) => {
+  if (IS_WIN) {
+    return execFileSync('cmd.exe', ['/c', toolPath, ...args], opts);
+  }
+  return execFileSync(toolPath, args, opts);
+};
+
+runScriptTool(androidTools.d8, [
   '--output', path.join(STAGING, 'bin'),
   '--lib', androidTools.androidJar,
   '--min-api', '24',
@@ -346,8 +363,8 @@ console.log('Cryptographically signing APK with apksigner...');
 const signedApk = path.join(STAGING, 'bin', 'AuraSync-release.apk');
 if (fs.existsSync(signedApk)) fs.unlinkSync(signedApk);
 
-execFileSync('cmd.exe', [
-  '/c', androidTools.apksigner, 'sign',
+runScriptTool(androidTools.apksigner, [
+  'sign',
   '--ks', KS_PATH,
   '--ks-pass', `pass:${KEYSTORE_PASS}`,
   '--ks-key-alias', 'aurasync',
@@ -358,8 +375,8 @@ execFileSync('cmd.exe', [
 
 // 15. Verify cryptographic signatures
 console.log('Verifying APK signature status...');
-execFileSync('cmd.exe', [
-  '/c', androidTools.apksigner, 'verify',
+runScriptTool(androidTools.apksigner, [
+  'verify',
   '--verbose',
   signedApk
 ], { stdio: 'inherit', env: ENV });

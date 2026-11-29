@@ -28,10 +28,9 @@ function Card({ children, glow, style }) {
   return (
     <div style={{
       borderRadius:20, padding:'16px', marginBottom:12,
-      background:'rgba(13,18,36,0.9)',
-      border:`1px solid ${glow || 'rgba(255,255,255,0.07)'}`,
-      backdropFilter:'blur(16px)',
-      boxShadow: glow ? `0 4px 24px ${glow}18` : '0 2px 12px rgba(0,0,0,0.3)',
+      background:'rgba(13,18,36,0.96)',
+      border:`1px solid ${glow || 'rgba(255,255,255,0.08)'}`,
+      boxShadow: '0 2px 10px rgba(0,0,0,0.28)',
       ...style,
     }}>
       {children}
@@ -246,7 +245,7 @@ export default function MobileAutoBackup({ onShowToast }) {
         boxShadow:'0 8px 32px rgba(29,78,216,0.12)',
         position:'relative', overflow:'hidden',
       }}>
-        <div style={{ position:'absolute', top:-20, right:-20, width:100, height:100, borderRadius:'50%', background:'rgba(59,130,246,0.1)', filter:'blur(20px)', pointerEvents:'none' }}/>
+        <div style={{ position:'absolute', top:-20, right:-20, width:100, height:100, borderRadius:'50%', background:'radial-gradient(circle, rgba(59,130,246,0.16) 0%, transparent 72%)', pointerEvents:'none' }}/>
 
         <div style={{ display:'flex', alignItems:'center', gap:12, marginBottom:16 }}>
           <div style={{

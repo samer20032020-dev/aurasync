@@ -71,7 +71,7 @@ function Section({ title, children, colors }) {
 }
 
 export default function MobileSettings({
-  version = '1.0.66',
+  version = '1.0.67',
   theme = 'dark',
   onToggleTheme,
   onSwitchToDesktop,
@@ -102,6 +102,13 @@ export default function MobileSettings({
   const [showPinModal, setShowPinModal] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinModalError, setPinModalError] = useState('');
+  const [showIosGuideModal, setShowIosGuideModal] = useState(false);
+  const [showSessionModal, setShowSessionModal] = useState(false);
+  const [sessionTokenInput, setSessionTokenInput] = useState('');
+  const [customGoogleId, setCustomGoogleId] = useState(() => mobileEngine.getCustomOAuthConfig('google').clientId || '');
+  const [customGoogleSecret, setCustomGoogleSecret] = useState(() => mobileEngine.getCustomOAuthConfig('google').clientSecret || '');
+  const [customDropboxKey, setCustomDropboxKey] = useState(() => mobileEngine.getCustomOAuthConfig('dropbox').clientId || '');
+  const runtimeInfo = mobileEngine.getPlatformRuntime();
 
   const triggerHaptic = useCallback((ms = 15) => {
     try {
@@ -404,6 +411,25 @@ export default function MobileSettings({
           </button>
         </SettingRow>
 
+        {/* Lite Mode for Low-End ("Potato") Phones */}
+        <SettingRow
+          icon={
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#10b981" strokeWidth="2">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+            </svg>
+          }
+          iconColor="#10b981"
+          title={isRtl ? 'الوضع الخفيف الفائق (للهواتف الضعيفة)' : 'Ultra-Lite Mode (Low-End Phones)'}
+          subtitle={isRtl ? 'يلغي الحركات والضبابية لتشغيل سلس بأقل RAM' : 'Disables heavy animations for smooth 60fps on 1-2GB RAM'}
+          border={colors.border}
+        >
+          <Toggle
+            value={Boolean(settings.liteMode)}
+            onChange={() => handleToggle('liteMode')}
+            color="#10b981"
+          />
+        </SettingRow>
+
         {/* Version Number */}
         <SettingRow
           icon={
@@ -424,6 +450,42 @@ export default function MobileSettings({
             v{version}
           </span>
         </SettingRow>
+      </Section>
+
+      {/* ── iPhone (iOS) 100% Free PWA + Custom OAuth Section ──────────── */}
+      <Section title={isRtl ? 'تشغيل مجاني على الآيفون (iPhone iOS) والويب' : 'Free iPhone (iOS PWA) & Cloud Keys'} colors={colors}>
+        <div style={{ padding: '8px 0 12px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontSize: 12, color: colors.textMuted, lineHeight: 1.6 }}>
+            {isRtl
+              ? 'يعمل AuraSync مجاناً بالكامل على iPhone وiPad كتطبيق مستقل عبر Safari بدون حساب Apple Developer مدفوع وبدون Mac.'
+              : 'Runs 100% free on iPhone & iPad via Safari Add to Home Screen with zero paid Apple Developer fees.'}
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <button
+              type="button"
+              onClick={() => { triggerHaptic(15); setShowIosGuideModal(true); }}
+              style={{
+                padding: '10px 12px', borderRadius: 12,
+                background: colors.accentLight, border: `1px solid ${colors.accent}40`,
+                color: colors.accent, fontSize: 12, fontWeight: 800, cursor: 'pointer',
+              }}
+            >
+              {isRtl ? '🍎 طريقة التشغيل على الآيفون' : '🍎 iPhone Free Guide'}
+            </button>
+            <button
+              type="button"
+              onClick={() => { triggerHaptic(15); setShowSessionModal(true); }}
+              style={{
+                padding: '10px 12px', borderRadius: 12,
+                background: isDark ? 'rgba(255,255,255,0.05)' : '#f1f5f9',
+                border: `1px solid ${colors.border}`,
+                color: colors.text, fontSize: 12, fontWeight: 800, cursor: 'pointer',
+              }}
+            >
+              {isRtl ? '🔑 مفاتيح الربط / استيراد جلسة' : '🔑 OAuth Keys / Import'}
+            </button>
+          </div>
+        </div>
       </Section>
 
       {/* ── 2. BIOMETRIC SECURITY (Fingerprint / Face ID) ──────────── */}
@@ -665,7 +727,7 @@ export default function MobileSettings({
       {showWipeConfirm && (
         <div style={{
           position: 'fixed', inset: 0, zIndex: 90,
-          background: 'rgba(0,0,0,0.65)', backdropFilter: 'blur(8px)',
+          background: 'rgba(0,0,0,0.75)',
           display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20,
         }}>
           <div style={{
@@ -723,7 +785,7 @@ export default function MobileSettings({
       {showPinModal && (
         <div style={{
           position: 'fixed', inset: 0, zIndex: 90,
-          background: 'rgba(0,0,0,0.65)', backdropFilter: 'blur(8px)',
+          background: 'rgba(0,0,0,0.75)',
           display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20,
         }}>
           <div style={{
@@ -792,6 +854,159 @@ export default function MobileSettings({
                 }}
               >
                 {isRtl ? 'حفظ الرمز ✓' : 'Save PIN ✓'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Free iPhone (iOS PWA) Guide */}
+      {showIosGuideModal && (
+        <div style={{
+          position: 'fixed', inset: 0, zIndex: 90,
+          background: 'rgba(0,0,0,0.78)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 18,
+        }}>
+          <div style={{
+            width: '100%', maxWidth: 400, background: colors.card, borderRadius: 24, padding: 22,
+            border: `1px solid ${colors.border}`, textAlign: isRtl ? 'right' : 'left',
+          }}>
+            <h3 style={{ fontSize: 16, fontWeight: 900, margin: '0 0 10px', color: colors.text }}>
+              {isRtl ? '🍎 تشغيل AuraSync على الآيفون مجاناً 100%' : '🍎 Run AuraSync Free on iPhone (iOS)'}
+            </h3>
+            <p style={{ fontSize: 12, color: colors.textMuted, lineHeight: 1.7, margin: '0 0 12px' }}>
+              {isRtl
+                ? 'لا حاجة لحساب مطوّر أبل (\$99) أو كمبيوتر ماك أو تجديد أسبوعي. يعمل مباشرة عبر Safari كتطبيق أصلي:'
+                : 'Zero Apple Developer fee or Mac required. Runs fullscreen directly via Safari PWA:'}
+            </p>
+            <ol style={{ margin: '0 0 14px', paddingInlineStart: 18, fontSize: 12, color: colors.text, lineHeight: 1.8 }}>
+              <li>{isRtl ? 'افتح الرابط التالي في متصفح Safari على الآيفون:' : 'Open this URL in iPhone Safari:'}</li>
+              <li style={{ listStyle: 'none', margin: '6px 0' }}>
+                <div style={{ padding: '8px 10px', borderRadius: 10, background: colors.accentLight, fontFamily: 'monospace', fontSize: 11, color: colors.accent, wordBreak: 'break-all' }}>
+                  {runtimeInfo.pwaUrl}
+                </div>
+              </li>
+              <li>{isRtl ? 'اضغط زر المشاركة ⬆️ في أسفل Safari' : 'Tap the Share button ⬆️ in Safari'}</li>
+              <li>{isRtl ? 'اختر "إضافة إلى الشاشة الرئيسية" (Add to Home Screen)' : 'Tap "Add to Home Screen"'}</li>
+              <li>{isRtl ? 'سيظهر التطبيق بأيقونته على شاشة الآيفون ويعمل بملء الشاشة مجاناً للأبد.' : 'Launch AuraSync straight from your iPhone Home Screen!'}</li>
+            </ol>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                onClick={async () => {
+                  try { await navigator.clipboard?.writeText(runtimeInfo.pwaUrl); } catch (_) {}
+                  if (onShowToast) onShowToast(isRtl ? 'تم نسخ رابط الآيفون ✓' : 'iPhone PWA URL copied ✓', 'success');
+                }}
+                style={{
+                  flex: 1, padding: '10px', borderRadius: 12, border: 'none',
+                  background: 'linear-gradient(135deg, #2563eb, #3b82f6)', color: '#fff', fontSize: 12, fontWeight: 800, cursor: 'pointer',
+                }}
+              >
+                {isRtl ? 'نسخ رابط الآيفون' : 'Copy iPhone URL'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowIosGuideModal(false)}
+                style={{
+                  padding: '10px 16px', borderRadius: 12, background: colors.card,
+                  border: `1px solid ${colors.border}`, color: colors.text, fontSize: 12, fontWeight: 700, cursor: 'pointer',
+                }}
+              >
+                {isRtl ? 'إغلاق' : 'Close'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Custom OAuth Client & Quick Session Import */}
+      {showSessionModal && (
+        <div style={{
+          position: 'fixed', inset: 0, zIndex: 90,
+          background: 'rgba(0,0,0,0.78)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 18,
+        }}>
+          <div style={{
+            width: '100%', maxWidth: 400, background: colors.card, borderRadius: 24, padding: 20,
+            border: `1px solid ${colors.border}`, textAlign: isRtl ? 'right' : 'left', maxHeight: '88vh', overflowY: 'auto',
+          }}>
+            <h3 style={{ fontSize: 15, fontWeight: 900, margin: '0 0 10px', color: colors.text }}>
+              {isRtl ? '🔑 مفاتيح OAuth المخصصة أو استيراد جلسة' : '🔑 Custom OAuth Keys / Session Import'}
+            </h3>
+            <label style={{ fontSize: 11, color: colors.textMuted, display: 'block', marginBottom: 4 }}>Google Client ID</label>
+            <input
+              type="text"
+              value={customGoogleId}
+              onChange={(e) => setCustomGoogleId(e.target.value)}
+              placeholder="....apps.googleusercontent.com"
+              style={{ width: '100%', boxSizing: 'border-box', padding: '9px 10px', borderRadius: 10, background: isDark ? 'rgba(255,255,255,0.06)' : '#f1f5f9', border: `1px solid ${colors.border}`, color: colors.text, fontSize: 11, marginBottom: 8 }}
+            />
+            <label style={{ fontSize: 11, color: colors.textMuted, display: 'block', marginBottom: 4 }}>
+              {isRtl ? 'Google Client Secret (إن وُجد لعميل سطح المكتب)' : 'Google Client Secret (optional)'}
+            </label>
+            <input
+              type="password"
+              value={customGoogleSecret}
+              onChange={(e) => setCustomGoogleSecret(e.target.value)}
+              placeholder="GOCSPX-..."
+              style={{ width: '100%', boxSizing: 'border-box', padding: '9px 10px', borderRadius: 10, background: isDark ? 'rgba(255,255,255,0.06)' : '#f1f5f9', border: `1px solid ${colors.border}`, color: colors.text, fontSize: 11, marginBottom: 8 }}
+            />
+            <label style={{ fontSize: 11, color: colors.textMuted, display: 'block', marginBottom: 4 }}>Dropbox App Key</label>
+            <input
+              type="text"
+              value={customDropboxKey}
+              onChange={(e) => setCustomDropboxKey(e.target.value)}
+              placeholder="App Key"
+              style={{ width: '100%', boxSizing: 'border-box', padding: '9px 10px', borderRadius: 10, background: isDark ? 'rgba(255,255,255,0.06)' : '#f1f5f9', border: `1px solid ${colors.border}`, color: colors.text, fontSize: 11, marginBottom: 10 }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                mobileEngine.saveCustomOAuthConfig('google', { clientId: customGoogleId, clientSecret: customGoogleSecret });
+                mobileEngine.saveCustomOAuthConfig('dropbox', { clientId: customDropboxKey });
+                if (onShowToast) onShowToast(isRtl ? '✓ تم حفظ إعدادات OAuth على هذا الجهاز' : '✓ Saved OAuth settings', 'success');
+              }}
+              style={{
+                width: '100%', padding: '9px', borderRadius: 10, border: 'none', marginBottom: 14,
+                background: 'linear-gradient(135deg, #2563eb, #3b82f6)', color: '#fff', fontSize: 12, fontWeight: 800, cursor: 'pointer',
+              }}
+            >
+              {isRtl ? 'حفظ مفاتيح OAuth' : 'Save OAuth Settings'}
+            </button>
+
+            <label style={{ fontSize: 11, color: colors.textMuted, display: 'block', marginBottom: 4 }}>
+              {isRtl ? 'استيراد جلسة ربط جاهزة (JSON أو Access Token)' : 'Import Session Token / JSON'}
+            </label>
+            <textarea
+              rows={3}
+              value={sessionTokenInput}
+              onChange={(e) => setSessionTokenInput(e.target.value)}
+              placeholder='{"provider":"google","accessToken":"ya29..."}'
+              style={{ width: '100%', boxSizing: 'border-box', padding: '9px 10px', borderRadius: 10, background: isDark ? 'rgba(255,255,255,0.06)' : '#f1f5f9', border: `1px solid ${colors.border}`, color: colors.text, fontSize: 11, marginBottom: 10, fontFamily: 'monospace' }}
+            />
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const acc = await mobileEngine.importSessionToken(sessionTokenInput);
+                    setSessionTokenInput('');
+                    setShowSessionModal(false);
+                    if (onShowToast) onShowToast(isRtl ? `✓ تم ربط ${acc.email}` : `✓ Connected ${acc.email}`, 'success');
+                  } catch (err) {
+                    if (onShowToast) onShowToast(err.message, 'warn');
+                  }
+                }}
+                style={{ flex: 1, padding: '10px', borderRadius: 10, border: 'none', background: '#10b981', color: '#fff', fontSize: 12, fontWeight: 800, cursor: 'pointer' }}
+              >
+                {isRtl ? 'استيراد وربط الآن' : 'Import & Connect'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSessionModal(false)}
+                style={{ padding: '10px 14px', borderRadius: 10, background: colors.card, border: `1px solid ${colors.border}`, color: colors.text, fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
+              >
+                {isRtl ? 'إغلاق' : 'Close'}
               </button>
             </div>
           </div>

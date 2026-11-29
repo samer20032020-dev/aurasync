@@ -1,0 +1,102 @@
+name: Build & Publish Mobile APK + Free iPhone PWA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/components/mobile/**'
+      - 'src/mobile/**'
+      - 'mobile/**'
+      - 'public/**'
+      - 'index.html'
+      - 'website/**'
+      - 'scripts/build-android-apk.js'
+      - '.github/workflows/mobile-release-and-pwa.yml'
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: mobile-pwa-build
+  cancel-in-progress: false
+
+jobs:
+  build-android-and-pwa:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK (API 34 + Build Tools 34.0.0)
+        uses: android-actions/setup-android@v3
+
+      - name: Ensure Android Platform 34 and Build-Tools 34.0.0
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Install npm dependencies & build frontend
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+
+      - name: Compile & sign native Android APK
+        env:
+          AURASYNC_KEYSTORE_PASS: ${{ secrets.AURASYNC_KEYSTORE_PASS || 'aurasync123' }}
+        run: node scripts/build-android-apk.js
+
+      - name: Publish Mobile APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          MOBILE_VER=$(node -e "console.log(JSON.parse(require('fs').readFileSync('package.json','utf8')).mobileVersion)")
+          TAG="v${MOBILE_VER}"
+          echo "Publishing Mobile release ${TAG}..."
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              "release/mobile/AuraSync-v${MOBILE_VER}.apk" \
+              "release/AuraSync.apk" \
+              --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "${TAG}" \
+              "release/mobile/AuraSync-v${MOBILE_VER}.apk" \
+              "release/AuraSync.apk" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target main \
+              --title "AuraSync Mobile ${TAG}" \
+              --notes "### AuraSync Mobile ${TAG} (Android APK + Free iPhone PWA)
+- تطبيق خفيف وسريع يعمل بسلاسة على الهواتف الضعيفة والمتوسطة (بدون blur ثقيل ومع تحميل تدريجي للصور).
+- يدعم الآن التشغيل مجاناً على الآيفون (iPhone iOS) عبر Safari -> مشاركة -> إضافة للشاشة الرئيسية.
+- رابط تطبيق الآيفون والويب المجاني: https://samer20032020-dev.github.io/aurasync/mobile/"
+          fi
+
+      - name: Prepare GitHub Pages site + Free iPhone PWA (/mobile/)
+        run: |
+          mkdir -p pages-out/mobile
+          cp -r website/* pages-out/
+          cp -r dist/* pages-out/mobile/
+          touch pages-out/.nojekyll
+
+      - name: Deploy Website + Free iPhone PWA to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./pages-out
+          publish_branch: gh-pages
+          force_orphan: false

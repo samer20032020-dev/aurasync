@@ -30,7 +30,7 @@ const GoogleIcon = ({ size = 32 }) => (
 
 export default function MobileCloudLogin({
   theme = 'dark',
-  version = '1.0.66',
+  version = '1.0.67',
   onLoginSuccess,
   onShowToast,
 }) {
@@ -190,37 +190,29 @@ export default function MobileCloudLogin({
       }
     }
 
-    if (provId === 'google') {
-      if (typeof window !== 'undefined' && window.AuraSyncAndroid?.startRealOAuth) {
-        window.AuraSyncAndroid.startRealOAuth('google');
+    // Native Android APK loopback PKCE OAuth
+    if (typeof window !== 'undefined' && window.AuraSyncAndroid?.startRealOAuth) {
+      const custom = mobileEngine.getCustomOAuthConfig(provId);
+      if (custom.clientId && window.AuraSyncAndroid.startRealOAuthWithClient) {
+        window.AuraSyncAndroid.startRealOAuthWithClient(provId, custom.clientId);
       } else {
-        setActiveLoggingProvider(null);
-        setFailedProvider('google');
-        setErrorMsg(
-          isRtl
-            ? 'تسجيل دخول Google Drive يتطلب تطبيق Android الرسمي أو نسخة الكمبيوتر'
-            : 'Google Drive OAuth loopback requires the Android app or Desktop client'
-        );
+        window.AuraSyncAndroid.startRealOAuth(provId);
       }
-    } else if (provId === 'onedrive') {
-      if (typeof window !== 'undefined' && window.AuraSyncAndroid?.startRealOAuth) {
-        window.AuraSyncAndroid.startRealOAuth('onedrive');
-      } else {
-        setActiveLoggingProvider(null);
-        setFailedProvider('onedrive');
-        setErrorMsg(
-          isRtl
-            ? 'تسجيل دخول OneDrive يتطلب تطبيق Android الرسمي أو نسخة الكمبيوتر'
-            : 'OneDrive OAuth loopback requires the Android app or Desktop client'
-        );
-      }
-    } else if (provId === 'dropbox') {
+      return;
+    }
+
+    // iPhone Safari PWA & Web Browser PKCE OAuth
+    try {
+      await mobileEngine.startWebOAuth(provId);
+    } catch (webErr) {
       setActiveLoggingProvider(null);
-      setFailedProvider('dropbox');
+      setFailedProvider(provId);
       setErrorMsg(
-        isRtl
-          ? 'يرجى ربط Dropbox من صفحة الحسابات في الكمبيوتر أو تزويد App Key في الإعدادات'
-          : 'Connect Dropbox via Desktop Accounts or configure an App Key'
+        webErr?.message === 'Google_WEB_CLIENT_REQUIRED'
+          ? (isRtl
+              ? 'لتسجيل دخول Google على الآيفون/الويب: أدخل Google Web Client ID أو استورد جلسة من زر الآيفون أدناه.'
+              : 'For Google Sign-In on iPhone Safari/Web: configure a Google Web Client ID or import a session below.')
+          : (webErr?.message || (isRtl ? 'لم تكتمل المصادقة عبر المتصفح' : 'Web sign-in did not complete'))
       );
     }
   };
@@ -284,17 +276,15 @@ export default function MobileCloudLogin({
           </div>
         )}
 
-        {/* ─── The Exact Center Glassmorphism Card (مطابق تماماً للصورة) ─── */}
+        {/* ─── Crisp Lightweight Glass Card (GPU-friendly for low-end devices) ─── */}
         <div
           style={{
             width: '100%',
             maxWidth: 360,
             borderRadius: 36,
-            background: 'linear-gradient(140deg, rgba(74, 178, 255, 0.38) 0%, rgba(37, 130, 255, 0.22) 45%, rgba(20, 80, 200, 0.32) 100%)',
-            border: '1.5px solid rgba(255, 255, 255, 0.45)',
-            boxShadow: '0 30px 65px rgba(0, 0, 0, 0.52), inset 0 1.5px 2px rgba(255, 255, 255, 0.65), inset 0 -1px 2px rgba(255, 255, 255, 0.15)',
-            backdropFilter: 'blur(26px)',
-            WebkitBackdropFilter: 'blur(26px)',
+            background: 'linear-gradient(145deg, rgba(22, 65, 130, 0.94) 0%, rgba(15, 42, 92, 0.96) 55%, rgba(12, 32, 74, 0.98) 100%)',
+            border: '1.5px solid rgba(147, 197, 253, 0.42)',
+            boxShadow: '0 18px 42px rgba(0, 0, 0, 0.45), inset 0 1px 1px rgba(255, 255, 255, 0.28)',
             padding: '36px 26px 28px',
             boxSizing: 'border-box',
             textAlign: 'center',
@@ -360,10 +350,8 @@ export default function MobileCloudLogin({
                   ? '2px solid #0061ff'
                   : '1.5px solid rgba(255, 255, 255, 0.55)',
                 boxShadow: activeLoggingProvider === 'dropbox'
-                  ? '0 0 20px rgba(0, 97, 255, 0.6), inset 0 1.5px 2px rgba(255, 255, 255, 0.65)'
-                  : '0 8px 20px rgba(0, 0, 0, 0.18), inset 0 1.5px 2px rgba(255, 255, 255, 0.65)',
-                backdropFilter: 'blur(14px)',
-                WebkitBackdropFilter: 'blur(14px)',
+                  ? '0 0 16px rgba(0, 97, 255, 0.55)'
+                  : '0 6px 14px rgba(0, 0, 0, 0.2)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -395,10 +383,8 @@ export default function MobileCloudLogin({
                   ? '2px solid #00a4ef'
                   : '1.5px solid rgba(255, 255, 255, 0.55)',
                 boxShadow: activeLoggingProvider === 'onedrive'
-                  ? '0 0 20px rgba(0, 164, 239, 0.6), inset 0 1.5px 2px rgba(255, 255, 255, 0.65)'
-                  : '0 8px 20px rgba(0, 0, 0, 0.18), inset 0 1.5px 2px rgba(255, 255, 255, 0.65)',
-                backdropFilter: 'blur(14px)',
-                WebkitBackdropFilter: 'blur(14px)',
+                  ? '0 0 16px rgba(0, 164, 239, 0.55)'
+                  : '0 6px 14px rgba(0, 0, 0, 0.2)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -430,10 +416,8 @@ export default function MobileCloudLogin({
                   ? '2px solid #4285f4'
                   : '1.5px solid rgba(255, 255, 255, 0.55)',
                 boxShadow: activeLoggingProvider === 'google'
-                  ? '0 0 20px rgba(66, 133, 244, 0.6), inset 0 1.5px 2px rgba(255, 255, 255, 0.65)'
-                  : '0 8px 20px rgba(0, 0, 0, 0.18), inset 0 1.5px 2px rgba(255, 255, 255, 0.65)',
-                backdropFilter: 'blur(14px)',
-                WebkitBackdropFilter: 'blur(14px)',
+                  ? '0 0 16px rgba(66, 133, 244, 0.55)'
+                  : '0 6px 14px rgba(0, 0, 0, 0.2)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -517,17 +501,23 @@ export default function MobileCloudLogin({
             <span style={{ fontSize: 16 }}>🔒</span>
           </button>
 
-          {/* Word: قريباً (Coming soon) underneath */}
+          {/* Word: قريباً + iPhone/Web Quick Setup Info */}
           <div
             style={{
               textAlign: 'center',
               marginTop: 10,
-              fontSize: 13,
+              fontSize: 12,
               fontWeight: 600,
-              color: 'rgba(186, 230, 253, 0.7)',
+              color: 'rgba(186, 230, 253, 0.78)',
+              lineHeight: 1.6,
             }}
           >
-            {isRtl ? 'قريباً' : 'Coming Soon'}
+            <div>{isRtl ? 'قريباً' : 'Coming Soon'}</div>
+            <div style={{ marginTop: 8, fontSize: 11, color: '#bae6fd' }}>
+              {isRtl
+                ? '🍎 يعمل مجاناً على الآيفون عبر Safari ← مشاركة ← إضافة للشاشة الرئيسية'
+                : '🍎 Free on iPhone: open in Safari → Share → Add to Home Screen'}
+            </div>
           </div>
         </div>
       </div>
@@ -539,9 +529,7 @@ export default function MobileCloudLogin({
             position: 'fixed',
             inset: 0,
             zIndex: 120,
-            background: 'rgba(2, 6, 23, 0.85)',
-            backdropFilter: 'blur(16px)',
-            WebkitBackdropFilter: 'blur(16px)',
+            background: 'rgba(2, 6, 23, 0.92)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',

@@ -14,67 +14,14 @@ export default function MobileCloudBackdrop({ isDark = true, children }) {
         position: 'relative',
         width: '100%',
         minHeight: '100vh',
-        background: 'radial-gradient(130% 130% at 50% 35%, #0f2b4c 0%, #091a32 50%, #040c19 100%)',
+        background: 'radial-gradient(120% 100% at 50% 30%, #103259 0%, #091a32 52%, #040c19 100%)',
         overflow: 'hidden',
         display: 'flex',
         flexDirection: 'column',
+        contain: 'layout paint',
       }}
     >
-      {/* ─── Smooth Floating Cloud Keyframe Styles ─── */}
-      <style>{`
-        @keyframes floatTopCloud {
-          0% {
-            transform: translate3d(0, 0, 0) scale(1);
-          }
-          50% {
-            transform: translate3d(-10px, 12px, 0) scale(1.03) rotate(-1deg);
-          }
-          100% {
-            transform: translate3d(8px, -6px, 0) scale(0.98) rotate(1deg);
-          }
-        }
-
-        @keyframes floatBottomCloud {
-          0% {
-            transform: translate3d(0, 0, 0) scale(1);
-          }
-          50% {
-            transform: translate3d(12px, -10px, 0) scale(1.04) rotate(1.2deg);
-          }
-          100% {
-            transform: translate3d(-8px, 6px, 0) scale(0.98) rotate(-1deg);
-          }
-        }
-
-        @keyframes floatSideCloud {
-          0% {
-            transform: translate(-50%, -50%) scale(1);
-          }
-          50% {
-            transform: translate(-53%, -47%) scale(1.06);
-          }
-          100% {
-            transform: translate(-47%, -52%) scale(0.97);
-          }
-        }
-
-        @keyframes floatCenterAura {
-          0% {
-            transform: translate(-50%, -50%) scale(1);
-            opacity: 0.85;
-          }
-          50% {
-            transform: translate(-50%, -50%) scale(1.12);
-            opacity: 1;
-          }
-          100% {
-            transform: translate(-50%, -50%) scale(0.94);
-            opacity: 0.8;
-          }
-        }
-      `}</style>
-
-      {/* ─── Ambient Atmospheric Blue Glow ─── */}
+      {/* Static GPU-free ambient glow (replaces heavy blur + infinite keyframes for low-end phones) */}
       <div
         aria-hidden="true"
         style={{
@@ -82,19 +29,16 @@ export default function MobileCloudBackdrop({ isDark = true, children }) {
           top: '32%',
           left: '50%',
           transform: 'translate(-50%, -50%)',
-          width: 420,
-          height: 420,
+          width: 440,
+          height: 440,
           borderRadius: '50%',
-          background: 'radial-gradient(circle, rgba(56, 189, 248, 0.45) 0%, rgba(37, 99, 235, 0.3) 45%, transparent 75%)',
-          filter: 'blur(70px)',
+          background: 'radial-gradient(circle, rgba(56, 189, 248, 0.24) 0%, rgba(37, 99, 235, 0.14) 42%, transparent 72%)',
           pointerEvents: 'none',
           zIndex: 0,
-          animation: 'floatCenterAura 8s ease-in-out infinite alternate',
-          willChange: 'transform, opacity',
         }}
       />
 
-      {/* ─── Cloud 1: Large Glowing Cloud Peeking Behind Card on the Left ─── */}
+      {/* Crisp static decorative clouds without blur/drop-shadow overhead */}
       <div
         aria-hidden="true"
         style={{
@@ -102,16 +46,12 @@ export default function MobileCloudBackdrop({ isDark = true, children }) {
           top: '44%',
           left: 'calc(50% - 140px)',
           transform: 'translate(-50%, -50%)',
-          width: 260,
-          height: 260,
+          width: 240,
+          height: 240,
           borderRadius: '50%',
-          background: 'linear-gradient(135deg, rgba(56, 189, 248, 0.85) 0%, rgba(37, 99, 235, 0.65) 100%)',
-          boxShadow: '0 0 50px rgba(56, 189, 248, 0.5), inset -8px -8px 24px rgba(15, 23, 42, 0.4)',
-          filter: 'blur(1.5px)',
+          background: 'radial-gradient(circle at 35% 35%, rgba(56, 189, 248, 0.55) 0%, rgba(37, 99, 235, 0.3) 60%, transparent 78%)',
           pointerEvents: 'none',
           zIndex: 0,
-          animation: 'floatSideCloud 10s ease-in-out infinite alternate',
-          willChange: 'transform',
         }}
       />
 
@@ -124,8 +64,6 @@ export default function MobileCloudBackdrop({ isDark = true, children }) {
           right: -25,
           pointerEvents: 'none',
           zIndex: 0,
-          animation: 'floatTopCloud 12s ease-in-out infinite alternate',
-          willChange: 'transform',
         }}
       >
         <svg
@@ -133,8 +71,7 @@ export default function MobileCloudBackdrop({ isDark = true, children }) {
           width="210"
           height="125"
           style={{
-            opacity: 0.85,
-            filter: 'drop-shadow(0 8px 20px rgba(0,0,0,0.3)) drop-shadow(0 0 30px rgba(56, 189, 248, 0.3))',
+            opacity: 0.78,
             display: 'block',
           }}
         >
@@ -173,8 +110,6 @@ export default function MobileCloudBackdrop({ isDark = true, children }) {
           left: -35,
           pointerEvents: 'none',
           zIndex: 0,
-          animation: 'floatBottomCloud 14s ease-in-out infinite alternate',
-          willChange: 'transform',
         }}
       >
         <svg
@@ -182,8 +117,7 @@ export default function MobileCloudBackdrop({ isDark = true, children }) {
           width="190"
           height="115"
           style={{
-            opacity: 0.88,
-            filter: 'drop-shadow(0 8px 20px rgba(0,0,0,0.3)) drop-shadow(0 0 30px rgba(56, 189, 248, 0.25))',
+            opacity: 0.8,
             display: 'block',
           }}
         >

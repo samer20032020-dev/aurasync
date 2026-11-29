@@ -14,8 +14,49 @@ const STORAGE_KEY_FILES    = 'aurasync_mobile_uploaded_files';
 const STORAGE_KEY_STAGED   = 'aurasync_mobile_staged_share';
 const STORAGE_KEY_TOKENS   = 'aurasync_mobile_tokens';
 const STORAGE_KEY_PIN      = 'aurasync_mobile_pin_record';
+const STORAGE_KEY_OAUTH_CFG = 'aurasync_mobile_oauth_cfg';
+const STORAGE_KEY_PKCE_TMP = 'aurasync_mobile_web_pkce';
 const MOBILE_FOLDER_NAME   = 'aurasync-mobile';
+const MOBILE_PWA_URL       = 'https://samer20032020-dev.github.io/aurasync/mobile/';
 const GITHUB_RELEASES_API  = 'https://api.github.com/repos/samer20032020-dev/aurasync/releases?per_page=10';
+
+function detectLowEndDevice() {
+  try {
+    if (typeof navigator === 'undefined') return false;
+    const mem = Number(navigator.deviceMemory || 0);
+    const cores = Number(navigator.hardwareConcurrency || 0);
+    if (mem > 0 && mem <= 3) return true;
+    if (cores > 0 && cores <= 4) return true;
+  } catch (_) {}
+  return false;
+}
+
+async function createPkcePair() {
+  const randomBytes = (len) => {
+    const arr = new Uint8Array(len);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      crypto.getRandomValues(arr);
+    } else {
+      for (let i = 0; i < len; i++) arr[i] = Math.floor(Math.random() * 256);
+    }
+    return arr;
+  };
+  const b64url = (bytes) => {
+    let s = '';
+    for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+    return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  };
+  const verifier = b64url(randomBytes(32));
+  const state = b64url(randomBytes(16));
+  let challenge = verifier;
+  let method = 'plain';
+  if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+    challenge = b64url(new Uint8Array(digest));
+    method = 'S256';
+  }
+  return { verifier, state, challenge, method };
+}
 
 const DEFAULT_OAUTH_CLIENTS = {
   google: '1039981538650-bu9bqsi2kj3pl1vuaef58ag75qlgka8m.apps.googleusercontent.com',
@@ -127,6 +168,11 @@ class MobileEngine {
         this.saveStagedShareFiles(merged);
         delete window.__aurasync_pending_shares;
       }
+
+      // Automatically finish Web/iPhone Safari OAuth 2.0 PKCE / Implicit redirect if URL contains callback
+      setTimeout(() => {
+        this.handleWebOAuthRedirect().catch(() => {});
+      }, 0);
     }
   }
 
@@ -142,6 +188,7 @@ class MobileEngine {
       theme:                    'dark',
       language:                 'ar',
       biometricLock:            false,
+      liteMode:                 detectLowEndDevice(),
       syncMode:                 'mirror',
       deleteFromPhoneKeepsCloud: true,
       deleteFromCloudKeepsPhone: true,
@@ -350,13 +397,18 @@ class MobileEngine {
       throw new Error('Authorization code missing');
     }
 
-    const clientId = payload.clientId || DEFAULT_OAUTH_CLIENTS[prov] || '';
+    const customCfg = this.getCustomOAuthConfig(prov);
+    const clientId = payload.clientId || customCfg.clientId || DEFAULT_OAUTH_CLIENTS[prov] || '';
+    const clientSecret = payload.clientSecret || customCfg.clientSecret || '';
     const params = new URLSearchParams({
       grant_type: 'authorization_code',
       code,
       redirect_uri: payload.redirectUri || 'http://localhost:58291',
       client_id: clientId
     });
+    if (clientSecret) {
+      params.set('client_secret', clientSecret);
+    }
     if (payload.codeVerifier) {
       params.set('code_verifier', payload.codeVerifier);
     }
@@ -388,6 +440,7 @@ class MobileEngine {
       accessToken,
       refreshToken: tok.refresh_token || null,
       clientId,
+      clientSecret: clientSecret || undefined,
       expiresAt: tok.expires_in ? Date.now() + Number(tok.expires_in) * 1000 : Date.now() + 3600000
     });
 
@@ -430,6 +483,206 @@ class MobileEngine {
     const acc = this.addAccount(normalizedProv, email, label);
     await this.ensureCloudFolder(normalizedProv);
     await this.syncRemoteCloudFiles(normalizedProv).catch(() => {});
+    this.notifyListeners('auth_success', acc);
+    return acc;
+  }
+
+  // ─── Free Web / iPhone (iOS PWA) OAuth & Session Import ─────────────────────
+
+  getCustomOAuthConfig(providerId) {
+    try {
+      const all = JSON.parse(localStorage.getItem(STORAGE_KEY_OAUTH_CFG) || '{}');
+      return all[providerId] || {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  saveCustomOAuthConfig(providerId, cfg) {
+    try {
+      const all = JSON.parse(localStorage.getItem(STORAGE_KEY_OAUTH_CFG) || '{}');
+      all[providerId] = {
+        clientId: String(cfg?.clientId || '').trim(),
+        clientSecret: String(cfg?.clientSecret || '').trim()
+      };
+      localStorage.setItem(STORAGE_KEY_OAUTH_CFG, JSON.stringify(all));
+    } catch (_) {}
+  }
+
+  getPlatformRuntime() {
+    if (typeof window === 'undefined') return { isAndroidNative: false, isIOS: false, isStandalonePWA: false, isElectron: false };
+    const ua = String(navigator.userAgent || '');
+    const isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isStandalonePWA = Boolean(window.navigator.standalone || window.matchMedia?.('(display-mode: standalone)')?.matches);
+    return {
+      isAndroidNative: Boolean(window.AuraSyncAndroid),
+      isElectron: Boolean(window.electronAPI),
+      isIOS,
+      isStandalonePWA,
+      pwaUrl: MOBILE_PWA_URL,
+      redirectOriginUrl: `${window.location.origin}${window.location.pathname}`
+    };
+  }
+
+  async startWebOAuth(providerId) {
+    const prov = String(providerId || 'onedrive').toLowerCase();
+    const custom = this.getCustomOAuthConfig(prov);
+    const redirectUri = `${window.location.origin}${window.location.pathname}`;
+    const pkce = await createPkcePair();
+
+    let clientId = custom.clientId || DEFAULT_OAUTH_CLIENTS[prov] || '';
+    if (!clientId) {
+      throw new Error(prov === 'dropbox' ? 'أدخل Dropbox App Key في الإعدادات أولاً' : 'Client ID required');
+    }
+    if (prov === 'google' && !custom.clientId) {
+      throw new Error('Google_WEB_CLIENT_REQUIRED');
+    }
+
+    try {
+      sessionStorage.setItem(STORAGE_KEY_PKCE_TMP, JSON.stringify({
+        provider: prov,
+        verifier: pkce.verifier,
+        state: pkce.state,
+        redirectUri,
+        clientId
+      }));
+    } catch (_) {}
+
+    let authUrl = '';
+    if (prov === 'onedrive') {
+      const q = new URLSearchParams({
+        client_id: clientId,
+        response_type: 'code',
+        redirect_uri: redirectUri,
+        response_mode: 'query',
+        scope: 'offline_access Files.ReadWrite.All User.Read',
+        code_challenge: pkce.challenge,
+        code_challenge_method: pkce.method,
+        state: pkce.state,
+        prompt: 'select_account'
+      });
+      authUrl = `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?${q.toString()}`;
+    } else if (prov === 'dropbox') {
+      const q = new URLSearchParams({
+        client_id: clientId,
+        response_type: 'code',
+        token_access_type: 'offline',
+        redirect_uri: redirectUri,
+        code_challenge: pkce.challenge,
+        code_challenge_method: pkce.method,
+        state: pkce.state
+      });
+      authUrl = `https://www.dropbox.com/oauth2/authorize?${q.toString()}`;
+    } else {
+      const q = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: 'code',
+        scope: 'openid email profile https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive',
+        access_type: 'offline',
+        prompt: 'consent',
+        code_challenge: pkce.challenge,
+        code_challenge_method: pkce.method,
+        state: pkce.state
+      });
+      authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${q.toString()}`;
+    }
+
+    window.location.assign(authUrl);
+    return { redirected: true };
+  }
+
+  async handleWebOAuthRedirect() {
+    if (typeof window === 'undefined' || window.AuraSyncAndroid || window.electronAPI) return null;
+    const url = new URL(window.location.href);
+    const code = url.searchParams.get('code');
+    const state = url.searchParams.get('state');
+    const err = url.searchParams.get('error');
+    const hashParams = new URLSearchParams(String(url.hash || '').replace(/^#/, ''));
+    const hashToken = hashParams.get('access_token');
+
+    if (!code && !err && !hashToken) return null;
+
+    let savedPkce = null;
+    try {
+      savedPkce = JSON.parse(sessionStorage.getItem(STORAGE_KEY_PKCE_TMP) || 'null');
+      sessionStorage.removeItem(STORAGE_KEY_PKCE_TMP);
+    } catch (_) {}
+
+    // Strip query/hash tokens cleanly from URL bar right away
+    try {
+      const cleanUrl = `${url.origin}${url.pathname}?mobile=1`;
+      window.history.replaceState({}, document.title, cleanUrl);
+    } catch (_) {}
+
+    if (err) {
+      this.notifyListeners('auth_error', err);
+      throw new Error(err);
+    }
+
+    if (hashToken) {
+      const prov = savedPkce?.provider || hashParams.get('provider') || 'google';
+      return this.importSessionToken({ provider: prov, accessToken: hashToken });
+    }
+
+    if (code && savedPkce) {
+      if (savedPkce.state && state !== savedPkce.state) {
+        this.notifyListeners('auth_error', 'OAuth state mismatch');
+        throw new Error('OAuth state mismatch');
+      }
+      return this.completeOAuthCallback({
+        provider: savedPkce.provider,
+        code,
+        codeVerifier: savedPkce.verifier,
+        redirectUri: savedPkce.redirectUri,
+        clientId: savedPkce.clientId
+      });
+    }
+    return null;
+  }
+
+  async importSessionToken(input) {
+    let parsed = input;
+    if (typeof input === 'string') {
+      const trimmed = input.trim();
+      if (!trimmed) throw new Error('Token or session data is empty');
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch (_) {
+        parsed = { provider: 'google', accessToken: trimmed };
+      }
+    }
+    const prov = String(parsed?.provider || 'google').toLowerCase();
+    const accessToken = String(parsed?.accessToken || parsed?.access_token || '').trim();
+    if (!accessToken) throw new Error('Access token missing');
+
+    this.saveTokens(prov, {
+      accessToken,
+      refreshToken: parsed.refreshToken || parsed.refresh_token || null,
+      clientId: parsed.clientId || DEFAULT_OAUTH_CLIENTS[prov] || '',
+      expiresAt: parsed.expiresAt || (Date.now() + 3600000)
+    });
+
+    let email = String(parsed.email || '').trim();
+    if (!email) {
+      try {
+        if (prov === 'google') {
+          const r = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+            headers: { Authorization: `Bearer ${accessToken}` }
+          });
+          if (r.ok) { const u = await r.json(); email = u.email || u.name || ''; }
+        } else if (prov === 'onedrive') {
+          const r = await fetch('https://graph.microsoft.com/v1.0/me', {
+            headers: { Authorization: `Bearer ${accessToken}` }
+          });
+          if (r.ok) { const u = await r.json(); email = u.mail || u.userPrincipalName || ''; }
+        }
+      } catch (_) {}
+    }
+
+    const acc = this.addAccount(prov, email || `${prov} account`);
+    await this.ensureCloudFolder(prov).catch(() => {});
+    await this.syncRemoteCloudFiles(prov).catch(() => {});
     this.notifyListeners('auth_success', acc);
     return acc;
   }

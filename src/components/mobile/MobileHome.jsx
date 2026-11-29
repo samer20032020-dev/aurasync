@@ -25,7 +25,7 @@ const DropboxIcon = () => (
 );
 
 export default function MobileHome({
-  version = '1.0.66',
+  version = '1.0.67',
   theme = 'dark',
   onNavigateTab,
   onShowToast,
@@ -170,7 +170,12 @@ export default function MobileHome({
       }
 
       if (typeof window !== 'undefined' && window.AuraSyncAndroid?.startRealOAuth) {
-        window.AuraSyncAndroid.startRealOAuth(providerId);
+        const custom = mobileEngine.getCustomOAuthConfig(providerId);
+        if (custom.clientId && window.AuraSyncAndroid?.startRealOAuthWithClient) {
+          window.AuraSyncAndroid.startRealOAuthWithClient(providerId, custom.clientId);
+        } else {
+          window.AuraSyncAndroid.startRealOAuth(providerId);
+        }
         setShowAddModal(false);
         setUserEmailInput('');
         if (onShowToast) {
@@ -183,12 +188,23 @@ export default function MobileHome({
         return;
       }
 
-      setConnectingProvider(null);
-      if (onShowToast) {
-        onShowToast(
-          isRtl ? 'يتطلب ربط الحساب السحابي تطبيق Android أو نسخة الكمبيوتر' : 'Connecting cloud account requires the Android app or Desktop client',
-          'warn'
-        );
+      // iPhone Safari PWA & Web Browser OAuth flow
+      try {
+        await mobileEngine.startWebOAuth(providerId);
+        setConnectingProvider(null);
+        return;
+      } catch (webErr) {
+        setConnectingProvider(null);
+        if (onShowToast) {
+          onShowToast(
+            webErr?.message === 'Google_WEB_CLIENT_REQUIRED'
+              ? (isRtl
+                  ? 'أضف Google Web Client ID أو استورد الجلسة من الإعدادات للربط عبر متصفح الويب/الآيفون'
+                  : 'Add a Google Web Client ID or import session in Settings to sign in via Safari/Web')
+              : (webErr?.message || (isRtl ? 'تعذّر بدء تسجيل الدخول عبر الويب' : 'Could not start web sign-in')),
+            'warn'
+          );
+        }
       }
     } catch (err) {
       setConnectingProvider(null);
@@ -244,12 +260,12 @@ export default function MobileHome({
         boxShadow: '0 8px 32px rgba(29,78,216,0.18)',
         position: 'relative', overflow: 'hidden',
       }}>
-        {/* Decorative glow orb */}
+        {/* Decorative glow orb (GPU-free gradient for low-end devices) */}
         <div style={{
           position: 'absolute', top: -30, right: -30,
           width: 120, height: 120, borderRadius: '50%',
-          background: 'rgba(59,130,246,0.12)',
-          filter: 'blur(30px)', pointerEvents: 'none',
+          background: 'radial-gradient(circle, rgba(59,130,246,0.22) 0%, transparent 72%)',
+          pointerEvents: 'none',
         }}/>
 
         {/* Card Header */}
@@ -583,8 +599,7 @@ export default function MobileHome({
       {showAddModal && (
         <div style={{
           position: 'fixed', inset: 0, zIndex: 80,
-          background: 'rgba(0,0,0,0.6)',
-          backdropFilter: 'blur(6px)',
+          background: 'rgba(0,0,0,0.72)',
           display: 'flex', alignItems: 'flex-end', justifyContent: 'center',
         }}>
           <div style={{

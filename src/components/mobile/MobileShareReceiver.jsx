@@ -166,7 +166,7 @@ export default function MobileShareReceiver({ onShowToast, onNavigateTab }) {
         boxShadow:'0 8px 32px rgba(91,33,182,0.12)',
         position:'relative', overflow:'hidden',
       }}>
-        <div style={{ position:'absolute', top:-20, right:-20, width:100, height:100, borderRadius:'50%', background:'rgba(139,92,246,0.1)', filter:'blur(20px)', pointerEvents:'none' }}/>
+        <div style={{ position:'absolute', top:-20, right:-20, width:100, height:100, borderRadius:'50%', background:'radial-gradient(circle, rgba(139,92,246,0.16) 0%, transparent 72%)', pointerEvents:'none' }}/>
         <div style={{ display:'flex', alignItems:'center', gap:12, marginBottom:16 }}>
           <div style={{ width:46, height:46, borderRadius:16, background:'rgba(139,92,246,0.18)', border:'1px solid rgba(139,92,246,0.35)', display:'flex', alignItems:'center', justifyContent:'center', flexShrink:0 }}>
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#a855f7" strokeWidth="2">
