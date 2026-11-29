@@ -508,7 +508,7 @@ async function runTests() {
   console.log('\n--- 12. Regression Checks (v1.7.66) ---');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  assert(pkg.version === '1.7.107', 'package.json version is 1.7.107', pkg.version);
+  assert(pkg.version === '1.7.108', 'package.json version is 1.7.108', pkg.version);
 
   const winTargets = (pkg.build && pkg.build.win && pkg.build.win.target) || [];
   assert(
@@ -1962,7 +1962,58 @@ async function runTests() {
   assert(projectMcpSrc.includes('"swarm-code"'), '.mcp.json in workspace includes swarm-code server');
   assert(JSON.parse(projectMcpSrc).mcpServers != null, '.mcp.json parses as valid MCP server configuration');
 
-  assert(pkgJsonRaw.version === '1.7.107', 'package.json version matches 1.7.107');
+  assert(pkgJsonRaw.version === '1.7.108', 'package.json version matches 1.7.108');
+
+  // Test 41: PWA Files & Manifest Verification
+  console.log('\n--- 41. PWA (Progressive Web App) Files Verification ---');
+  const pwaManifestPath = path.join(rootDir, 'public', 'manifest.webmanifest');
+  assert(fs.existsSync(pwaManifestPath), 'public/manifest.webmanifest exists');
+  let pwaManifest = null;
+  try {
+    pwaManifest = JSON.parse(fs.readFileSync(pwaManifestPath, 'utf8'));
+    assert(true, 'manifest.webmanifest is valid JSON');
+  } catch (e) {
+    assert(false, 'manifest.webmanifest is valid JSON', e.message);
+  }
+  if (pwaManifest) {
+    assert(!!pwaManifest.name, 'manifest has a name field', pwaManifest.name || 'missing');
+    assert(pwaManifest.display === 'standalone', 'manifest display is standalone');
+    assert(Array.isArray(pwaManifest.icons) && pwaManifest.icons.length >= 2, 'manifest has at least 2 icons (192 + 512)');
+    assert(
+      pwaManifest.icons.some(i => i.sizes === '192x192') && pwaManifest.icons.some(i => i.sizes === '512x512'),
+      'manifest has 192x192 and 512x512 icons'
+    );
+    assert(!!pwaManifest.start_url, 'manifest has a start_url');
+  }
+
+  const swPath = path.join(rootDir, 'public', 'sw.js');
+  assert(fs.existsSync(swPath), 'public/sw.js (Service Worker) exists');
+  if (fs.existsSync(swPath)) {
+    const swSrc = fs.readFileSync(swPath, 'utf8');
+    assert(swSrc.includes('cache') || swSrc.includes('Cache'), 'sw.js implements caching strategy');
+    assert(swSrc.includes('fetch') || swSrc.includes('install'), 'sw.js handles fetch or install event');
+  }
+
+  const indexHtmlPath = path.join(rootDir, 'index.html');
+  if (fs.existsSync(indexHtmlPath)) {
+    const indexHtml = fs.readFileSync(indexHtmlPath, 'utf8');
+    assert(indexHtml.includes('rel="manifest"'), 'index.html links to PWA manifest');
+    assert(indexHtml.includes('apple-mobile-web-app-capable'), 'index.html has apple-mobile-web-app-capable meta tag');
+    assert(indexHtml.includes('theme-color'), 'index.html has theme-color meta tag');
+  }
+
+  const pwaIconPath = path.join(rootDir, 'public', 'pwa-icon.png');
+  assert(fs.existsSync(pwaIconPath), 'public/pwa-icon.png exists');
+
+  const mobileEnginePath = path.join(rootDir, 'src', 'mobile', 'mobileEngine.js');
+  if (fs.existsSync(mobileEnginePath)) {
+    const engineSrc = fs.readFileSync(mobileEnginePath, 'utf8');
+    assert(engineSrc.includes('detectLowEndDevice'), 'mobileEngine exports detectLowEndDevice() for potato-phone detection');
+    assert(engineSrc.includes('startWebOAuth'), 'mobileEngine exports startWebOAuth() for iPhone/Safari PKCE OAuth');
+    assert(engineSrc.includes('handleWebOAuthRedirect'), 'mobileEngine exports handleWebOAuthRedirect() for OAuth callback');
+    assert(engineSrc.includes('liteMode'), 'mobileEngine.settings includes liteMode for ultra-lite UI');
+    assert(engineSrc.includes('MOBILE_PWA_URL') || engineSrc.includes('mobile/?mobile=1'), 'mobileEngine defines MOBILE_PWA_URL constant');
+  }
 
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);

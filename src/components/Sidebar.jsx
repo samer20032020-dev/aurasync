@@ -23,7 +23,7 @@ export default function Sidebar({
   providers = [],
   stats,
   isSyncing,
-  version = '1.7.107',
+  version = '1.7.108',
   updateInfo = null,
   onOpenUpdate = null
 }) {

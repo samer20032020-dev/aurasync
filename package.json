@@ -1,6 +1,6 @@
 {
   "name": "cloudvault-backup",
-  "version": "1.7.107",
+  "version": "1.7.108",
   "description": "AuraSync — Secure Multi-Cloud Desktop Backup with Zero-Deletion Policy",
   "author": "AuraSync",
   "main": "electron/main.js",

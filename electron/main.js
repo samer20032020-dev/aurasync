@@ -844,7 +844,7 @@ function setupIpcHandlers() {
       try {
         return require('../package.json').version;
       } catch (__) {
-        return '1.7.107';
+        return '1.7.108';
       }
     }
   });
