@@ -1,6 +1,6 @@
 {
   "name": "cloudvault-backup",
-  "version": "1.7.109",
+  "version": "1.7.111",
   "description": "AuraSync — Secure Multi-Cloud Desktop Backup with Zero-Deletion Policy",
   "author": "AuraSync",
   "main": "electron/main.js",
@@ -64,7 +64,22 @@
       "!**/token.json",
       "!**/*.log",
       "!**/cloudvault.db",
-      "!**/LICENSES.chromium.html"
+      "!**/LICENSES.chromium.html",
+      "!node_modules/lucide-react/**/*",
+      "!node_modules/react/**/*",
+      "!node_modules/react-dom/**/*",
+      "!node_modules/scheduler/**/*",
+      "!node_modules/web-streams-polyfill/**/*",
+      "!node_modules/sql.js/dist/sql-asm*",
+      "!node_modules/sql.js/dist/*-debug*",
+      "!node_modules/sql.js/dist/worker*",
+      "!node_modules/googleapis/build/src/apis/!(drive|oauth2)/**",
+      "!node_modules/googleapis/build/src/index.js",
+      "!node_modules/**/*.d.ts",
+      "!node_modules/**/*.map",
+      "!node_modules/**/README*",
+      "!node_modules/**/CHANGELOG*",
+      "!node_modules/**/LICENSE*"
     ],
     "extraFiles": [
       "credentials.json",

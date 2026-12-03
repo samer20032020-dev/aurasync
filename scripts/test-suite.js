@@ -508,7 +508,7 @@ async function runTests() {
   console.log('\n--- 12. Regression Checks (v1.7.66) ---');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  assert(pkg.version === '1.7.109', 'package.json version is 1.7.109', pkg.version);
+  assert(pkg.version === '1.7.111', 'package.json version is 1.7.111', pkg.version);
 
   const winTargets = (pkg.build && pkg.build.win && pkg.build.win.target) || [];
   assert(
@@ -1962,7 +1962,7 @@ async function runTests() {
   assert(projectMcpSrc.includes('"swarm-code"'), '.mcp.json in workspace includes swarm-code server');
   assert(JSON.parse(projectMcpSrc).mcpServers != null, '.mcp.json parses as valid MCP server configuration');
 
-  assert(pkgJsonRaw.version === '1.7.109', 'package.json version matches 1.7.109');
+  assert(pkgJsonRaw.version === '1.7.111', 'package.json version matches 1.7.111');
 
   // Test 41: PWA Files & Manifest Verification
   console.log('\n--- 41. PWA (Progressive Web App) Files Verification ---');
@@ -2029,6 +2029,17 @@ async function runTests() {
 
   const appPerfSrc = fs.readFileSync(path.join(rootDir, 'src', 'App.jsx'), 'utf8');
   assert(appPerfSrc.includes('setIfChanged') && appPerfSrc.includes('document.hidden'), 'App.jsx prevents identical-state re-renders and pauses polling while hidden');
+
+  // Test 43: Low-Spec PC Architecture & Single-Handle Kernel Watcher
+  console.log('\n--- 43. Weak-PC Architecture (Win32 Single-Handle Watcher, Async DB, Lazy Modules) ---');
+  assert(mainWinSrc.includes('lazyMod') && mainWinSrc.includes('IS_LOW_SPEC_HOST'), 'main.js lazy-loads heavy subsystems and detects low-spec hardware');
+  assert(mainWinSrc.includes("ipcMain.handle('db:optimize'") && mainWinSrc.includes("ipcMain.handle('system:get-perf-info'"), 'main.js registers db:optimize and system:get-perf-info IPC handlers');
+  assert(dbPerfSrc.includes('writeDbAtomicallyAsync') && dbPerfSrc.includes('optimizeDatabase') && dbPerfSrc.includes('settingsCache'), 'database.js implements non-blocking async saves, O(1) settingsCache, and optimizeDatabase()');
+  assert(dbPerfSrc.includes('aggregateEntriesFromStmt'), 'database.js streams tree entries with tuple cursor instead of 100k object allocations');
+  const syncPerfSrc = fs.readFileSync(path.join(rootDir, 'electron', 'sync-engine.js'), 'utf8');
+  assert(syncPerfSrc.includes('recursive: true') && syncPerfSrc.includes('IS_LOW_SPEC_HOST'), 'sync-engine.js uses single-handle Win32 recursive fs.watch and low-spec worker cap');
+  assert(pkgJsonRaw.build && Array.isArray(pkgJsonRaw.build.files) && pkgJsonRaw.build.files.includes('!node_modules/lucide-react/**/*'), 'package.json excludes unused frontend node_modules from app.asar');
+  assert(appPerfSrc.includes('IS_LOW_SPEC_CLIENT'), 'App.jsx auto-activates perf-lite on low-spec devices');
 
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);

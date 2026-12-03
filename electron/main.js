@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 
 // Electron patches `fs` so any path containing "app.asar" is treated as a
 // virtual archive path — which breaks copying the app's own app.asar while
@@ -8,21 +9,102 @@ const fs = require('fs');
 let originalFs = null;
 try { originalFs = require('original-fs'); } catch (_) { originalFs = null; }
 
+const IS_LOW_SPEC_HOST = os.totalmem() <= 4.5 * 1024 * 1024 * 1024 || os.cpus().length <= 2;
+
+function getDisableGpuFlagPath() {
+  try {
+    return path.join(app.getPath('userData'), 'disable-gpu.flag');
+  } catch (_) {
+    return path.join(os.tmpdir(), 'aurasync-disable-gpu.flag');
+  }
+}
+
+function isGpuDisabledByUser() {
+  try {
+    return fs.existsSync(getDisableGpuFlagPath());
+  } catch (_) {
+    return false;
+  }
+}
+
+// Configure Chromium & GPU flags BEFORE app.whenReady() for low-end PC responsiveness
+if (isGpuDisabledByUser()) {
+  try { app.disableHardwareAcceleration(); } catch (_) {}
+}
+try {
+  app.commandLine.appendSwitch('v8-cache-options', 'code');
+  app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling,MediaRouter,GlobalMediaControls,AutofillServerCommunication,CertificateTransparencyComponentUpdater');
+  if (IS_LOW_SPEC_HOST) {
+    app.commandLine.appendSwitch('num-raster-threads', '1');
+    app.commandLine.appendSwitch('js-flags', '--max-old-space-size=256');
+  }
+} catch (_) {}
+
+function lazyMod(loader) {
+  let instance = null;
+  const load = () => {
+    if (!instance) instance = loader();
+    return instance;
+  };
+  return new Proxy(function () {}, {
+    get(_t, prop) {
+      const target = load();
+      const val = target[prop];
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+    set(_t, prop, value) {
+      load()[prop] = value;
+      return true;
+    },
+    has(_t, prop) {
+      return prop in load();
+    },
+    apply(_t, _thisArg, args) {
+      return load().apply(this, args);
+    }
+  });
+}
+
+let pendingSyncEmitter = null;
+let pendingTransferEmitter = null;
+let _syncMod = null;
+let _transferMod = null;
+let _browserGuardLoaded = false;
+
 const db = require('./database');
-const googleDrive = require('./google-drive');
-const cloudProviders = require('./cloud-providers');
-const providerCredentials = require('./provider-credentials');
-const syncEngine = require('./sync-engine');
-const transferEngine = require('./transfer-engine');
-const snapshots = require('./snapshots');
 const folderDecorator = require('./folder-decorator');
-const vaultManager = require('./vault-manager');
-const contextMenu = require('./context-menu');
-const browserGuard = require('./browser-guard');
-const updaterEngine = require('./updater-engine');
-const disasterRecovery = require('./disaster-recovery');
-const { buildUninstallerScript } = require('./uninstaller-script');
 const { initTray } = require('./tray');
+const googleDrive = lazyMod(() => require('./google-drive'));
+const cloudProviders = lazyMod(() => require('./cloud-providers'));
+const providerCredentials = lazyMod(() => require('./provider-credentials'));
+const syncEngine = lazyMod(() => {
+  if (!_syncMod) {
+    _syncMod = require('./sync-engine');
+    if (pendingSyncEmitter) _syncMod.setEventEmitter(pendingSyncEmitter);
+  }
+  return _syncMod;
+});
+const transferEngine = lazyMod(() => {
+  if (!_transferMod) {
+    _transferMod = require('./transfer-engine');
+    if (pendingTransferEmitter) _transferMod.setEventEmitter(pendingTransferEmitter);
+  }
+  return _transferMod;
+});
+const snapshots = lazyMod(() => require('./snapshots'));
+const vaultManager = lazyMod(() => require('./vault-manager'));
+const contextMenu = lazyMod(() => require('./context-menu'));
+const browserGuard = lazyMod(() => {
+  _browserGuardLoaded = true;
+  return require('./browser-guard');
+});
+const updaterEngine = lazyMod(() => require('./updater-engine'));
+const disasterRecovery = lazyMod(() => {
+  const dr = require('./disaster-recovery');
+  dr.setSyncEngine(syncEngine);
+  return dr;
+});
+const buildUninstallerScript = (...args) => require('./uninstaller-script').buildUninstallerScript(...args);
 
 let mainWindow = null;
 let trayManager = null;
@@ -712,7 +794,7 @@ function createWindow() {
     }
   });
 
-  // Wire up event emitter to send events to renderer
+  // Wire up event emitter to send events to renderer (bound lazily if modules load later)
   const sendEvent = (channel, data) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send(channel, data);
@@ -723,12 +805,14 @@ function createWindow() {
     }
   };
 
-  syncEngine.setEventEmitter(sendEvent);
-  transferEngine.setEventEmitter((channel, data) => {
+  pendingSyncEmitter = sendEvent;
+  if (_syncMod) _syncMod.setEventEmitter(sendEvent);
+  pendingTransferEmitter = (channel, data) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send(channel, data);
     }
-  });
+  };
+  if (_transferMod) _transferMod.setEventEmitter(pendingTransferEmitter);
 
   // Capture renderer warnings/errors asynchronously without blocking on debug console noise
   mainWindow.webContents.on('console-message', (event, level, message, line, sourceId) => {
@@ -742,18 +826,6 @@ function createWindow() {
     const logLine = `[Renderer Console L${level}]: ${message} (${sourceId}:${line})\n`;
     try {
       fs.appendFile(path.join(app.getPath('userData'), 'renderer-debug.log'), logLine, () => {});
-    } catch (_) {}
-  });
-
-  let lastFocusReverseSync = Date.now();
-  mainWindow.on('focus', () => {
-    try {
-      const now = Date.now();
-      if (now - lastFocusReverseSync < 60000) return;
-      lastFocusReverseSync = now;
-      if (syncEngine && typeof syncEngine.reverseSyncAll === 'function') {
-        syncEngine.reverseSyncAll().catch(() => {});
-      }
     } catch (_) {}
   });
 
@@ -848,7 +920,7 @@ function setupIpcHandlers() {
       try {
         return require('../package.json').version;
       } catch (__) {
-        return '1.7.109';
+        return '1.7.111';
       }
     }
   });
@@ -1606,6 +1678,51 @@ function setupIpcHandlers() {
     return db.getAllSettings();
   });
 
+  ipcMain.handle('system:get-perf-info', async () => {
+    const stats = db.getAppStats();
+    const dbBytes = typeof db.getDbFileSizeBytes === 'function' ? db.getDbFileSizeBytes() : 0;
+    return {
+      ramGB: +(os.totalmem() / (1024 * 1024 * 1024)).toFixed(1),
+      cpuCores: os.cpus().length,
+      isLowSpec: IS_LOW_SPEC_HOST,
+      dbSizeMB: +(dbBytes / (1024 * 1024)).toFixed(2),
+      totalTrackedFiles: stats.totalFiles || 0,
+      pendingFiles: stats.pendingFiles || 0,
+      exactCopyMode: db.getSetting('exactCopyMode', 'false') === 'true',
+      disableGpu: isGpuDisabledByUser(),
+      watcherMode: process.platform === 'win32' ? 'Win32 Kernel (1-Handle)' : 'Chokidar'
+    };
+  });
+
+  ipcMain.handle('db:optimize', async (event, options = {}) => {
+    const res = typeof db.optimizeDatabase === 'function'
+      ? db.optimizeDatabase({ prunePendingJunk: Boolean(options && options.prunePendingJunk) })
+      : { success: false, error: 'Unsupported' };
+    if (res && res.success) {
+      if (trayManager) trayManager.updateContextMenu();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('stats:updated', db.getAppStats());
+        mainWindow.webContents.send('folders:updated');
+      }
+    }
+    return res;
+  });
+
+  ipcMain.handle('settings:set-disable-gpu', async (event, disabled) => {
+    try {
+      const flagPath = getDisableGpuFlagPath();
+      if (disabled) {
+        fs.mkdirSync(path.dirname(flagPath), { recursive: true });
+        fs.writeFileSync(flagPath, '1', 'utf8');
+      } else if (fs.existsSync(flagPath)) {
+        fs.unlinkSync(flagPath);
+      }
+      return { success: true, disableGpu: Boolean(disabled), restartRequired: true };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
   ipcMain.handle('settings:set', async (event, key, value) => {
     db.setSetting(key, value);
     if (key === 'startOnBoot') {
@@ -2032,8 +2149,6 @@ function setupIpcHandlers() {
   });
 
   // 1-Click Disaster Recovery & PC Migration Handlers
-  disasterRecovery.setSyncEngine(syncEngine);
-
   ipcMain.handle('disaster-recovery:scan', async (event, providerId = null) => {
     return await disasterRecovery.scanBackups(providerId);
   });
@@ -2676,9 +2791,13 @@ app.whenReady().then(async () => {
     console.error('Database init error:', e.message);
   }
 
-  // 2.5 Reconcile any temporarily-opened vault folders left from a previous
-  //     session (keeps genuinely-open plaintext, drops stale registrations).
-  try { vaultManager.reconcileTempEntries(); } catch (_) {}
+  // 2.5 Reconcile any temporarily-opened vault folders only when any exist (skip loading vaultManager when unused)
+  try {
+    const rawTemp = db.getSetting('vault_temp_open');
+    if (rawTemp && rawTemp !== '[]') {
+      vaultManager.reconcileTempEntries();
+    }
+  } catch (_) {}
 
   // 3. Repair the boot auto-start entry so it launches hidden in the tray
   ensureAutoStartMinimized();
@@ -2708,14 +2827,15 @@ app.whenReady().then(async () => {
   // Handle CLI / Windows Explorer arguments (Vault actions or folder sync)
   handleCliArgs(process.argv);
 
-  // Clean legacy vault keys once in background and ensure saved context menu preference without blocking launch
+  // Clean legacy vault keys once in background and ensure saved context menu preference without loading contextMenu when unused
   setTimeout(() => {
     try {
-      if (db.getSetting('legacy_vault_keys_cleaned', 'false') !== 'true') {
+      const cleaned = db.getSetting('legacy_vault_keys_cleaned', 'false') === 'true';
+      const ctxEnabled = db.getSetting('context_menu_enabled', 'false') === 'true';
+      if (!cleaned) {
         contextMenu.cleanLegacyVaultKeys();
         db.setSetting('legacy_vault_keys_cleaned', 'true');
       }
-      const ctxEnabled = db.getSetting('context_menu_enabled', 'false') === 'true';
       if (ctxEnabled && !contextMenu.isRegistered()) {
         contextMenu.register().catch(() => {});
       }
@@ -2723,23 +2843,23 @@ app.whenReady().then(async () => {
   }, 4500);
 
   // 6. Initialize cloud providers in background after initial UI paint (non-blocking)
-  try {
-    cloudProviders.initAccounts(app.getPath('userData'));
-  } catch (e) {
-    console.error('Account manager init error:', e.message);
-  }
   setTimeout(() => {
+    try {
+      cloudProviders.initAccounts(app.getPath('userData'));
+    } catch (e) {
+      console.error('Account manager init error:', e.message);
+    }
     cloudProviders.initializeAll().then(() => {
       syncEngine.start();
     }).catch((e) => {
       console.error('Cloud providers init error:', e.message);
       syncEngine.start();
     });
-  }, 400);
+  }, 450);
 
-  // 7. Start Browser Guard only when explicitly enabled
+  // 7. Start Browser Guard only when explicitly enabled (0 RAM/CPU when disabled)
   try {
-    if (browserGuard.isEnabled()) {
+    if (db.getSetting('browser_guard_enabled', 'false') === 'true') {
       browserGuard.start();
     }
   } catch (e) {
@@ -2775,10 +2895,11 @@ let vaultRelockSettled = false;
 app.on('before-quit', (event) => {
   app.isQuitting = true;
   try {
-    browserGuard.stop();
+    if (_browserGuardLoaded) browserGuard.stop();
   } catch (_) {}
   // Auto re-lock any temporarily-opened encrypted folders before shutting down.
-  if (!vaultRelockSettled && vaultManager.getTempOpenList().length) {
+  const rawTemp = db.getSetting('vault_temp_open');
+  if (!vaultRelockSettled && rawTemp && rawTemp !== '[]' && vaultManager.getTempOpenList().length) {
     event.preventDefault();
     vaultManager.relockAllTempEntries()
       .catch(() => {})

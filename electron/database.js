@@ -11,8 +11,27 @@ let saveTimer = null;
 let isSaving = false;
 let pendingSave = false;
 let lastBakCopyAt = 0;
+let lastExportSizeBytes = 0;
+let saveGeneration = 0;
 let logInsertCount = 0;
 let SQLInstance = null;
+
+// In-memory read caches (avoid repetitive WASM queries on hot loops & polling)
+let settingsCache = null;
+let appStatsCache = null;
+let foldersCache = null;
+let treeDirty = true;
+
+function invalidateReadCaches(reasonSql = '') {
+  if (!reasonSql || /\b(files|folders|settings)\b/i.test(reasonSql)) {
+    appStatsCache = null;
+    foldersCache = null;
+  }
+  if (!reasonSql || /\b(files|folders|folder_mappings)\b/i.test(reasonSql)) {
+    treeDirty = true;
+    topLevelTreeCache.clear();
+  }
+}
 
 function cleanStaleJournalFiles(targetPath) {
   if (!targetPath) return;
@@ -24,6 +43,70 @@ function cleanStaleJournalFiles(targetPath) {
         fs.unlinkSync(f);
       }
     } catch (_) {}
+  }
+}
+
+async function writeDbAtomicallyAsync(targetPath, buffer, gen) {
+  if (!targetPath || !buffer) return;
+  const fsp = fs.promises;
+  const dir = path.dirname(targetPath);
+  await fsp.mkdir(dir, { recursive: true }).catch(() => {});
+
+  const tmpPath = `${targetPath}.tmp.${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+  const bakPath = `${targetPath}.bak`;
+
+  let handle = null;
+  try {
+    handle = await fsp.open(tmpPath, 'w');
+    let offset = 0;
+    while (offset < buffer.length) {
+      const { bytesWritten } = await handle.write(buffer, offset, buffer.length - offset, offset);
+      if (bytesWritten <= 0) break;
+      offset += bytesWritten;
+    }
+    await handle.sync();
+  } finally {
+    if (handle) {
+      try { await handle.close(); } catch (_) {}
+    }
+  }
+
+  // If a newer forceSave superseded this async flush, discard stale temp safely
+  if (gen !== saveGeneration) {
+    try { await fsp.unlink(tmpPath); } catch (_) {}
+    return;
+  }
+
+  const now = Date.now();
+  if (now - lastBakCopyAt > 300000) {
+    try {
+      const stat = await fsp.stat(targetPath).catch(() => null);
+      if (stat && stat.size > 0) {
+        await fsp.copyFile(targetPath, bakPath);
+        lastBakCopyAt = now;
+      }
+    } catch (_) {}
+  }
+
+  let renamed = false;
+  for (let attempts = 0; attempts < 5 && !renamed; attempts++) {
+    try {
+      await fsp.rename(tmpPath, targetPath);
+      renamed = true;
+    } catch (err) {
+      if (attempts >= 4) {
+        try {
+          await fsp.copyFile(tmpPath, targetPath);
+          await fsp.unlink(tmpPath).catch(() => {});
+          renamed = true;
+        } catch (copyErr) {
+          await fsp.unlink(tmpPath).catch(() => {});
+          throw copyErr;
+        }
+      } else {
+        await new Promise((r) => setTimeout(r, 60));
+      }
+    }
   }
 }
 
@@ -46,9 +129,9 @@ function writeDbAtomically(targetPath, buffer, { forceBackup = false } = {}) {
     fs.closeSync(fd);
   }
 
-  // 2. Refresh rolling backup periodically (at most once per 60s unless forced)
+  // 2. Refresh rolling backup periodically (at most once per 5m unless forced)
   const now = Date.now();
-  if ((forceBackup || now - lastBakCopyAt > 60000 || !fs.existsSync(bakPath)) && fs.existsSync(targetPath)) {
+  if ((forceBackup || now - lastBakCopyAt > 300000 || !fs.existsSync(bakPath)) && fs.existsSync(targetPath)) {
     try {
       const currentStat = fs.statSync(targetPath);
       if (currentStat.size > 0) {
@@ -89,6 +172,7 @@ function writeDbAtomically(targetPath, buffer, { forceBackup = false } = {}) {
 
 function scheduleSave() {
   if (saveTimer) return;
+  const delayMs = lastExportSizeBytes > 8 * 1024 * 1024 ? 12000 : 3500;
   saveTimer = setTimeout(async () => {
     saveTimer = null;
     if (isSaving) {
@@ -96,10 +180,12 @@ function scheduleSave() {
       return;
     }
     isSaving = true;
+    const gen = ++saveGeneration;
     try {
-      if (db) {
+      if (db && dbPath) {
         const data = db.export();
-        writeDbAtomically(dbPath, Buffer.from(data));
+        lastExportSizeBytes = data.length || 0;
+        await writeDbAtomicallyAsync(dbPath, Buffer.from(data), gen);
       }
     } catch (e) {
       console.error('DB async save error:', e);
@@ -110,7 +196,7 @@ function scheduleSave() {
         scheduleSave();
       }
     }
-  }, 3500);
+  }, delayMs);
 }
 
 function forceSave() {
@@ -118,9 +204,11 @@ function forceSave() {
     clearTimeout(saveTimer);
     saveTimer = null;
   }
+  saveGeneration++;
   try {
     if (db) {
       const data = db.export();
+      lastExportSizeBytes = data.length || 0;
       writeDbAtomically(dbPath, Buffer.from(data), { forceBackup: true });
     }
   } catch (e) {
@@ -195,6 +283,8 @@ function recoverRuntimeDb() {
   if (healed) {
     db = healed;
     applyDatabaseSchema(db);
+    settingsCache = null;
+    invalidateReadCaches();
     forceSave();
     console.log('[Database] Runtime database recovery complete and healthy.');
   }
@@ -278,12 +368,18 @@ function applyDatabaseSchema(targetDb) {
     )
   `);
 
-  // Migrations (safe to run repeatedly)
-  try { targetDb.run("ALTER TABLE folders ADD COLUMN provider TEXT DEFAULT 'google'"); } catch (_) {}
-  try { targetDb.run('ALTER TABLE folders ADD COLUMN mirror_providers TEXT DEFAULT NULL'); } catch (_) {}
-  try { targetDb.run('ALTER TABLE folders ADD COLUMN clean_mirror INTEGER DEFAULT 0'); } catch (_) {}
-  try { targetDb.run('ALTER TABLE folders ADD COLUMN reverse_sync INTEGER DEFAULT 1'); } catch (_) {}
-  try { targetDb.run('UPDATE folders SET reverse_sync = 1 WHERE reverse_sync IS NULL'); } catch (_) {}
+  // Migrations (check PRAGMA once instead of throwing redundant ALTER errors on every boot)
+  try {
+    const fInfo = targetDb.exec('PRAGMA table_info(folders)');
+    const fCols = new Set(((fInfo && fInfo[0] && fInfo[0].values) || []).map((r) => r[1]));
+    if (!fCols.has('provider')) targetDb.run("ALTER TABLE folders ADD COLUMN provider TEXT DEFAULT 'google'");
+    if (!fCols.has('mirror_providers')) targetDb.run('ALTER TABLE folders ADD COLUMN mirror_providers TEXT DEFAULT NULL');
+    if (!fCols.has('clean_mirror')) targetDb.run('ALTER TABLE folders ADD COLUMN clean_mirror INTEGER DEFAULT 0');
+    if (!fCols.has('reverse_sync')) {
+      targetDb.run('ALTER TABLE folders ADD COLUMN reverse_sync INTEGER DEFAULT 1');
+      targetDb.run('UPDATE folders SET reverse_sync = 1 WHERE reverse_sync IS NULL');
+    }
+  } catch (_) {}
 
   // Metrics (lifetime + daily counters for the statistics page)
   targetDb.run(`
@@ -434,14 +530,17 @@ async function initDatabase() {
 
   // Load existing database or create new with integrity verification
   let candidateDb = null;
+  let needsInitialSave = false;
   if (fs.existsSync(dbPath)) {
     try {
       const fileBuffer = fs.readFileSync(dbPath);
+      lastExportSizeBytes = fileBuffer.length || 0;
       // SQLite header check: byte 18 and 19 indicate WAL format if set to 2
       const isWalModeHeader = fileBuffer.length >= 20 && (fileBuffer[18] === 2 || fileBuffer[19] === 2);
       if (isWalModeHeader) {
         console.warn('[Database] Database file header indicates WAL mode incompatible with WASM VFS. Healing...');
         candidateDb = healDatabaseFromDisk(dbPath, SQLInstance);
+        needsInitialSave = true;
       } else {
         const opened = new SQLInstance.Database(fileBuffer);
         if (verifyDbIntegrity(opened)) {
@@ -449,21 +548,30 @@ async function initDatabase() {
         } else {
           console.warn('[Database] Existing DB file failed integrity verification. Healing...');
           candidateDb = healDatabaseFromDisk(dbPath, SQLInstance);
+          needsInitialSave = true;
         }
       }
     } catch (e) {
       console.warn('Could not load existing DB, healing:', e.message);
       candidateDb = healDatabaseFromDisk(dbPath, SQLInstance);
+      needsInitialSave = true;
     }
+  } else {
+    needsInitialSave = true;
   }
 
   if (!candidateDb) {
     candidateDb = new SQLInstance.Database();
+    needsInitialSave = true;
   }
 
   db = candidateDb;
   applyDatabaseSchema(db);
-  forceSave();
+  settingsCache = null;
+  invalidateReadCaches();
+  if (needsInitialSave) {
+    forceSave();
+  }
   return db;
 }
 
@@ -534,6 +642,7 @@ function runSql(sql, params = []) {
   if (!db) return { lastInsertRowid: 0, changes: 0 };
   try {
     db.run(sql, params);
+    invalidateReadCaches(sql);
     scheduleSave();
     const rows = allRows('SELECT last_insert_rowid() as id');
     return {
@@ -545,6 +654,7 @@ function runSql(sql, params = []) {
       console.warn('[Database] Corruption detected in runSql. Self-healing database...', err.message);
       recoverRuntimeDb();
       db.run(sql, params);
+      invalidateReadCaches(sql);
       scheduleSave();
       const rows = allRows('SELECT last_insert_rowid() as id');
       return {
@@ -558,7 +668,8 @@ function runSql(sql, params = []) {
 
 // Folders Management
 function getFolders() {
-  return allRows(`
+  if (foldersCache) return foldersCache;
+  foldersCache = allRows(`
     SELECT f.*, 
       (SELECT COUNT(*) FROM files WHERE folder_id = f.id) as total_files,
       (SELECT COUNT(*) FROM files WHERE folder_id = f.id AND status = 'synced') as synced_files,
@@ -569,6 +680,7 @@ function getFolders() {
     FROM folders f 
     ORDER BY f.id DESC
   `);
+  return foldersCache;
 }
 
 function getFolderById(id) {
@@ -696,6 +808,7 @@ function upsertFilesBatch(items) {
       }
     }
     db.run('COMMIT;');
+    invalidateReadCaches('files');
     scheduleSave();
   } catch (err) {
     try { db.run('ROLLBACK;'); } catch (_) {}
@@ -808,14 +921,18 @@ function getFilesUnderPath(folderId, dirPath) {
 }
 
 // ---------- Aggregated tree view (folders shown as one row with size + file count) ----------
+// Uses direct SQLite tuple iteration (stmt.get) instead of constructing 100k+ JS row objects.
 
-function aggregateEntries(rows, stripPrefix = '') {
+function aggregateEntriesFromStmt(stmt, stripPrefix = '') {
   const map = new Map();
   const prefix = stripPrefix ? stripPrefix.replace(/\\/g, '/') : '';
 
-  for (const r of rows) {
-    const rel = (r.relative_path || '').replace(/\\/g, '/');
-    if (!rel) continue;
+  while (stmt.step()) {
+    const r = stmt.get();
+    // Columns: [0:folder_id, 1:relative_path, 2:file_size, 3:status, 4:local_path, 5:drive_file_id, 6:updated_at]
+    const relRaw = r[1];
+    if (!relRaw) continue;
+    const rel = relRaw.indexOf('\\') !== -1 ? relRaw.replace(/\\/g, '/') : relRaw;
 
     let rest = rel;
     if (prefix) {
@@ -827,12 +944,13 @@ function aggregateEntries(rows, stripPrefix = '') {
     const idx = rest.indexOf('/');
     const segment = idx === -1 ? rest : rest.slice(0, idx);
     const isDirectFile = idx === -1;
-    const key = `${r.folder_id}|${segment}`;
+    const folderIdVal = r[0];
+    const key = `${folderIdVal}|${segment}`;
 
     let entry = map.get(key);
     if (!entry) {
       entry = {
-        folderId: r.folder_id,
+        folderId: folderIdVal,
         name: segment,
         relativePath: prefix ? `${prefix}/${segment}` : segment,
         isDir: !isDirectFile,
@@ -853,26 +971,29 @@ function aggregateEntries(rows, stripPrefix = '') {
 
     if (!isDirectFile) entry.isDir = true;
     entry.fileCount += 1;
-    entry.totalSize += r.file_size || 0;
+    entry.totalSize += r[2] || 0;
 
-    if (r.status === 'synced') entry.syncedCount++;
-    else if (r.status === 'pending' || r.status === 'syncing') entry.pendingCount++;
-    else if (r.status === 'failed') entry.failedCount++;
-    else if (r.status === 'preserved_on_drive') entry.preservedCount++;
-    else if (r.status === 'deleted_on_drive') entry.deletedCount++;
+    const status = r[3];
+    if (status === 'synced') entry.syncedCount++;
+    else if (status === 'pending' || status === 'syncing') entry.pendingCount++;
+    else if (status === 'failed') entry.failedCount++;
+    else if (status === 'preserved_on_drive') entry.preservedCount++;
+    else if (status === 'deleted_on_drive') entry.deletedCount++;
 
+    const localPathVal = r[4];
+    const updatedAt = r[6];
     if (isDirectFile) {
-      entry.localPath = r.local_path;
-      entry.driveFileId = r.drive_file_id || null;
-      entry.status = r.status;
-      entry.updatedAt = r.updated_at;
-    } else if (!entry.localPath && r.local_path && r.relative_path) {
-      const folderRoot = r.local_path.slice(0, r.local_path.length - r.relative_path.length);
+      entry.localPath = localPathVal;
+      entry.driveFileId = r[5] || null;
+      entry.status = status;
+      entry.updatedAt = updatedAt;
+    } else if (!entry.localPath && localPathVal) {
+      const folderRoot = localPathVal.slice(0, localPathVal.length - relRaw.length);
       entry.localPath = path.join(folderRoot, entry.relativePath.replace(/\//g, path.sep));
     }
 
-    if (r.updated_at && (!entry.lastUpdated || r.updated_at > entry.lastUpdated)) {
-      entry.lastUpdated = r.updated_at;
+    if (updatedAt && (!entry.lastUpdated || updatedAt > entry.lastUpdated)) {
+      entry.lastUpdated = updatedAt;
     }
   }
 
@@ -898,19 +1019,29 @@ const TREE_COLUMNS = 'folder_id, relative_path, file_size, status, local_path, d
 const topLevelTreeCache = new Map();
 
 function invalidateTreeCache() {
+  treeDirty = true;
   topLevelTreeCache.clear();
 }
 
 function getTopLevelEntries(folderId = null) {
   const key = folderId || 'all';
   const cached = topLevelTreeCache.get(key);
-  if (cached && (Date.now() - cached.timestamp < 2000)) {
+  if (cached && !treeDirty && (Date.now() - cached.timestamp < 30000)) {
     return cached.data;
   }
-  const rows = folderId
-    ? allRows(`SELECT ${TREE_COLUMNS} FROM files WHERE folder_id = ?`, [folderId])
-    : allRows(`SELECT ${TREE_COLUMNS} FROM files`);
-  const aggregated = aggregateEntries(rows, '');
+  if (!db) return [];
+  const sql = folderId
+    ? `SELECT ${TREE_COLUMNS} FROM files WHERE folder_id = ?`
+    : `SELECT ${TREE_COLUMNS} FROM files`;
+  const stmt = db.prepare(sql);
+  let aggregated = [];
+  try {
+    if (folderId) stmt.bind([folderId]);
+    aggregated = aggregateEntriesFromStmt(stmt, '');
+  } finally {
+    stmt.free();
+  }
+  treeDirty = false;
   topLevelTreeCache.set(key, { data: aggregated, timestamp: Date.now() });
   return aggregated;
 }
@@ -920,11 +1051,16 @@ function getChildEntries(folderId, relativePrefix) {
   if (!normalized) {
     return getTopLevelEntries(folderId);
   }
-  const rows = allRows(
-    `SELECT ${TREE_COLUMNS} FROM files WHERE folder_id = ? AND relative_path LIKE ? ESCAPE '\\'`,
-    [folderId, `${escapeLike(normalized)}${path.sep}%`]
+  if (!db) return [];
+  const stmt = db.prepare(
+    `SELECT ${TREE_COLUMNS} FROM files WHERE folder_id = ? AND relative_path LIKE ? ESCAPE '\\'`
   );
-  return aggregateEntries(rows, relativePrefix || '');
+  try {
+    stmt.bind([folderId, `${escapeLike(normalized)}${path.sep}%`]);
+    return aggregateEntriesFromStmt(stmt, relativePrefix || '');
+  } finally {
+    stmt.free();
+  }
 }
 
 function getFiles({ folderId = null, status = null, limit = 100, offset = 0, search = '' }) {
@@ -1173,7 +1309,7 @@ function clearLogs() {
   runSql('DELETE FROM activity_logs');
 }
 
-// Overall Stats for Dashboard (Optimized: single-pass aggregation)
+// Overall Stats for Dashboard (Optimized: single-pass aggregation + dirty cache)
 function getAppStats() {
   if (!db) {
     return {
@@ -1190,6 +1326,7 @@ function getAppStats() {
       zeroDeletePolicyActive: true
     };
   }
+  if (appStatsCache) return appStatsCache;
 
   const fRow = getRow('SELECT COUNT(*) as count FROM folders');
   const totalFolders = fRow ? fRow.count : 0;
@@ -1218,7 +1355,7 @@ function getAppStats() {
 
   const syncMode = getSetting('syncMode', 'safe') || 'safe';
 
-  return {
+  appStatsCache = {
     totalFolders,
     totalFiles,
     syncedFiles,
@@ -1231,23 +1368,41 @@ function getAppStats() {
     syncMode,
     zeroDeletePolicyActive: syncMode !== 'mirror'
   };
+  return appStatsCache;
 }
 
-// Settings Management
+function ensureSettingsCacheLoaded() {
+  if (settingsCache || !db) return;
+  const map = new Map();
+  const rows = allRows('SELECT key, value FROM settings');
+  for (const r of rows) {
+    map.set(r.key, r.value);
+  }
+  settingsCache = map;
+}
+
+// Settings Management (O(1) cached lookup after load)
 function getSetting(key, defaultValue = null) {
   if (!db) return defaultValue;
-  const row = getRow('SELECT value FROM settings WHERE key = ?', [key]);
-  return row ? row.value : defaultValue;
+  ensureSettingsCacheLoaded();
+  return settingsCache && settingsCache.has(key) ? settingsCache.get(key) : defaultValue;
 }
 
 function setSetting(key, value) {
   if (!db) return;
-  const existing = getRow('SELECT key FROM settings WHERE key = ?', [key]);
-  if (existing) {
-    runSql('UPDATE settings SET value = ? WHERE key = ?', [String(value), key]);
+  const strVal = String(value);
+  ensureSettingsCacheLoaded();
+  if (settingsCache && settingsCache.has(key)) {
+    runSql('UPDATE settings SET value = ? WHERE key = ?', [strVal, key]);
   } else {
-    runSql('INSERT INTO settings (key, value) VALUES (?, ?)', [key, String(value)]);
+    const existing = getRow('SELECT key FROM settings WHERE key = ?', [key]);
+    if (existing) {
+      runSql('UPDATE settings SET value = ? WHERE key = ?', [strVal, key]);
+    } else {
+      runSql('INSERT INTO settings (key, value) VALUES (?, ?)', [key, strVal]);
+    }
   }
+  if (settingsCache) settingsCache.set(key, strVal);
 }
 
 function getAllSettings() {
@@ -1263,15 +1418,64 @@ function getAllSettings() {
     uploadSpeedLimitMB: '0',
     reverseSyncIntervalMin: '2',
     syncMode: 'safe',
-    perfLiteMode: 'false'
+    perfLiteMode: 'auto'
   };
   if (!db) return defaults;
-  const rows = allRows('SELECT key, value FROM settings');
+  ensureSettingsCacheLoaded();
   const res = { ...defaults };
-  for (const r of rows) {
-    res[r.key] = r.value;
+  if (settingsCache) {
+    for (const [k, v] of settingsCache.entries()) {
+      res[k] = v;
+    }
   }
   return res;
+}
+
+function optimizeDatabase({ prunePendingJunk = false } = {}) {
+  if (!db) return { success: false, beforeMB: 0, afterMB: 0, removedRows: 0 };
+  const beforeBytes = fs.existsSync(dbPath) ? fs.statSync(dbPath).size : (lastExportSizeBytes || 0);
+  let removedRows = 0;
+
+  try {
+    db.run("DELETE FROM files WHERE status = 'removed_before_upload'");
+    removedRows += db.getRowsModified();
+
+    db.run('DELETE FROM activity_logs WHERE id NOT IN (SELECT id FROM activity_logs ORDER BY id DESC LIMIT 250)');
+    removedRows += db.getRowsModified();
+
+    if (prunePendingJunk) {
+      db.run(`
+        DELETE FROM files
+        WHERE status IN ('pending', 'syncing', 'failed')
+          AND (
+            instr(replace(lower(local_path), '/', '\\'), '\\node_modules\\') > 0 OR
+            instr(replace(lower(local_path), '/', '\\'), '\\.git\\') > 0 OR
+            instr(replace(lower(local_path), '/', '\\'), '\\.venv\\') > 0 OR
+            instr(replace(lower(local_path), '/', '\\'), '\\venv\\') > 0 OR
+            instr(replace(lower(local_path), '/', '\\'), '\\__pycache__\\') > 0 OR
+            instr(replace(lower(local_path), '/', '\\'), '\\release\\') > 0 OR
+            instr(replace(lower(local_path), '/', '\\'), '\\release-out\\') > 0 OR
+            instr(replace(lower(local_path), '/', '\\'), '\\dist\\') > 0 OR
+            instr(replace(lower(local_path), '/', '\\'), '\\build-') > 0
+          )
+      `);
+      removedRows += db.getRowsModified();
+    }
+
+    db.run('VACUUM;');
+    invalidateReadCaches();
+    forceSave();
+  } catch (err) {
+    return { success: false, error: err.message, beforeMB: +(beforeBytes / 1048576).toFixed(2), afterMB: +(beforeBytes / 1048576).toFixed(2), removedRows };
+  }
+
+  const afterBytes = fs.existsSync(dbPath) ? fs.statSync(dbPath).size : lastExportSizeBytes;
+  return {
+    success: true,
+    beforeMB: +(beforeBytes / 1048576).toFixed(2),
+    afterMB: +(afterBytes / 1048576).toFixed(2),
+    removedRows
+  };
 }
 
 // Save on app quit
@@ -1317,6 +1521,8 @@ function resetAllData() {
   runSql('DELETE FROM folder_mirror_roots');
   runSql('DELETE FROM pending_cloud_deletions');
   runSql('DELETE FROM metrics');
+  settingsCache = new Map();
+  invalidateReadCaches();
   forceSave();
 }
 
@@ -1503,6 +1709,8 @@ module.exports = {
   getSnapshots,
   removeSnapshot,
   closeDatabase,
+  optimizeDatabase,
+  getDbFileSizeBytes: () => (dbPath && fs.existsSync(dbPath) ? fs.statSync(dbPath).size : lastExportSizeBytes),
   // Vault exports
   getVaultItems,
   getVaultItemById,

@@ -8,13 +8,18 @@ const AccountsPage = lazy(() => import('./components/AccountsPage'));
 const ProtectionPage = lazy(() => import('./components/ProtectionPage'));
 const ActivityHubPage = lazy(() => import('./components/ActivityHubPage'));
 const CloudWebPage = lazy(() => import('./components/CloudWebPage'));
-import QuickSearch from './components/QuickSearch';
+const QuickSearch = lazy(() => import('./components/QuickSearch'));
 import CloudTitleBar from './components/CloudTitleBar';
 const CloudInstaller = lazy(() => import('./components/CloudInstaller'));
 const VaultPage = lazy(() => import('./components/VaultPage'));
 const MobileApp = lazy(() => import('./components/mobile/MobileApp'));
-import UpdateModal from './components/UpdateModal';
-import DisasterRecoveryModal from './components/DisasterRecoveryModal';
+const UpdateModal = lazy(() => import('./components/UpdateModal'));
+const DisasterRecoveryModal = lazy(() => import('./components/DisasterRecoveryModal'));
+
+const IS_LOW_SPEC_CLIENT =
+  typeof navigator !== 'undefined' &&
+  ((typeof navigator.deviceMemory === 'number' && navigator.deviceMemory <= 4) ||
+    (typeof navigator.hardwareConcurrency === 'number' && navigator.hardwareConcurrency <= 4));
 import { I18nProvider, translate } from './i18n';
 import { Info, CheckCircle2, AlertCircle, ShieldCheck, ArrowLeftRight, X, Trash2, Cloud, CloudCog, CloudOff, Loader2, Check, FolderCog, Flame } from 'lucide-react';
 
@@ -111,7 +116,7 @@ function DesktopAppShell({ onEnterMobileMode }) {
     excludePatterns: '',
     maxFileSizeMB: '0',
     syncMode: 'safe',
-    perfLiteMode: 'false'
+    perfLiteMode: 'auto'
   });
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncingFolderId, setSyncingFolderId] = useState(null);
@@ -144,7 +149,7 @@ function DesktopAppShell({ onEnterMobileMode }) {
   const [newFolderName, setNewFolderName] = useState('');
   const [folderDeleteModal, setFolderDeleteModal] = useState(null);
   const [isMaximized, setIsMaximized] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.7.109');
+  const [appVersion, setAppVersion] = useState('1.7.111');
   const [uploadSpeed, setUploadSpeed] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
   const [remoteFolders, setRemoteFolders] = useState([]);
@@ -360,7 +365,10 @@ function DesktopAppShell({ onEnterMobileMode }) {
     } else {
       root.classList.add('theme-dark', 'dark');
     }
-    root.classList.toggle('perf-lite', settings.perfLiteMode === 'true');
+    const usePerfLite =
+      settings.perfLiteMode === 'true' ||
+      ((settings.perfLiteMode === 'auto' || !settings.perfLiteMode) && IS_LOW_SPEC_CLIENT);
+    root.classList.toggle('perf-lite', usePerfLite);
   }, [settings.theme, settings.perfLiteMode]);
 
   // Sync language/direction with DOM
@@ -1104,7 +1112,11 @@ function DesktopAppShell({ onEnterMobileMode }) {
       </div>
 
       {/* Global quick search (Ctrl+K) */}
-      <QuickSearch open={searchOpen} onClose={() => setSearchOpen(false)} showToast={showToast} />
+      {searchOpen && (
+        <Suspense fallback={null}>
+          <QuickSearch open={searchOpen} onClose={() => setSearchOpen(false)} showToast={showToast} />
+        </Suspense>
+      )}
 
       {/* Toast */}
         {toast && (
@@ -1756,23 +1768,29 @@ function DesktopAppShell({ onEnterMobileMode }) {
 
         {/* GitHub 1-Click Auto-Update Modal */}
         {showUpdateModal && updateInfo?.updateAvailable && (
-          <UpdateModal
-            updateInfo={updateInfo}
-            isDownloading={isDownloadingUpdate}
-            progress={updateProgress}
-            onStartUpdate={handleStartUpdate}
-            onClose={() => setShowUpdateModal(false)}
-          />
+          <Suspense fallback={null}>
+            <UpdateModal
+              updateInfo={updateInfo}
+              isDownloading={isDownloadingUpdate}
+              progress={updateProgress}
+              onStartUpdate={handleStartUpdate}
+              onClose={() => setShowUpdateModal(false)}
+            />
+          </Suspense>
         )}
 
         {/* 1-Click Disaster Recovery & PC Migration Modal */}
-        <DisasterRecoveryModal
-          isOpen={showDisasterRecoveryModal}
-          onClose={() => setShowDisasterRecoveryModal(false)}
-          providers={providers}
-          onRestoredSuccess={refreshAllData}
-          showToast={showToast}
-        />
+        {showDisasterRecoveryModal && (
+          <Suspense fallback={null}>
+            <DisasterRecoveryModal
+              isOpen={showDisasterRecoveryModal}
+              onClose={() => setShowDisasterRecoveryModal(false)}
+              providers={providers}
+              onRestoredSuccess={refreshAllData}
+              showToast={showToast}
+            />
+          </Suspense>
+        )}
 
         </div>
       </div>

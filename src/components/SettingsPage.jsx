@@ -217,7 +217,7 @@ export default function SettingsPage({
   providers = [],
   folders = [],
   showToast,
-  appVersion = '1.7.109',
+  appVersion = '1.7.111',
   updateInfo = null,
   isDownloadingUpdate = false,
   updateProgress = null,
@@ -237,6 +237,9 @@ export default function SettingsPage({
 
   const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
   const [showCustomPatterns, setShowCustomPatterns] = useState(false);
+  const [perfInfo, setPerfInfo] = useState(null);
+  const [optimizingDb, setOptimizingDb] = useState(false);
+  const [disableGpu, setDisableGpu] = useState(false);
 
   // Speed slider state
   const rawConcurrency = String(settings.maxConcurrentUploads || '8');
@@ -367,13 +370,68 @@ export default function SettingsPage({
     setMaxSizeDraft(settings.maxFileSizeMB || '0');
   }, [settings.excludePatterns, settings.maxFileSizeMB]);
 
+  const refreshPerfInfo = () => {
+    if (window.electronAPI?.getSystemPerfInfo) {
+      window.electronAPI.getSystemPerfInfo().then((info) => {
+        if (info) {
+          setPerfInfo(info);
+          setDisableGpu(!!info.disableGpu);
+        }
+      }).catch(() => {});
+    }
+  };
+
   useEffect(() => {
     if (window.electronAPI && window.electronAPI.getContextMenuStatus) {
       window.electronAPI.getContextMenuStatus().then((st) => {
         if (st) setContextMenuEnabled(!!st.enabled);
       }).catch(() => {});
     }
+    refreshPerfInfo();
   }, []);
+
+  const handleOptimizeDb = async (prunePendingJunk = false) => {
+    if (!window.electronAPI?.optimizeDatabase || optimizingDb) return;
+    setOptimizingDb(true);
+    try {
+      const res = await window.electronAPI.optimizeDatabase({ prunePendingJunk });
+      refreshPerfInfo();
+      if (res && res.success) {
+        if (showToast) {
+          showToast(
+            isRtl
+              ? `تم ضغط قاعدة البيانات: ${res.beforeMB} MB ← ${res.afterMB} MB (تنظيف ${res.removedRows} سجل)`
+              : `Database optimized: ${res.beforeMB} MB -> ${res.afterMB} MB (${res.removedRows} entries cleaned)`,
+            'success'
+          );
+        }
+      } else if (showToast) {
+        showToast(res?.error || 'Failed to optimize database', 'error');
+      }
+    } catch (err) {
+      if (showToast) showToast(err.message, 'error');
+    } finally {
+      setOptimizingDb(false);
+    }
+  };
+
+  const handleToggleDisableGpu = async () => {
+    const next = !disableGpu;
+    setDisableGpu(next);
+    if (window.electronAPI?.setDisableGpu) {
+      try {
+        const res = await window.electronAPI.setDisableGpu(next);
+        if (res && res.success && showToast) {
+          showToast(
+            next
+              ? (isRtl ? 'تم تفعيل وضع كرت الشاشة الضعيف (أعد تشغيل البرنامج لتطبيقه)' : 'Low-GPU software mode enabled (restart app to apply)')
+              : (isRtl ? 'تمت استعادة تسريع الرسوميات التلقائي (أعد تشغيل البرنامج)' : 'Hardware acceleration restored (restart app to apply)'),
+            'info'
+          );
+        }
+      } catch (_) {}
+    }
+  };
 
   const handleToggleContextMenu = async () => {
     const nextVal = !contextMenuEnabled;
@@ -585,6 +643,42 @@ export default function SettingsPage({
               </button>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Low-Spec Alert Card (appears automatically when DB > 8 MB or > 5,000 pending files) */}
+      {perfInfo && (perfInfo.dbSizeMB > 8 || perfInfo.pendingFiles > 5000) && (
+        <div
+          className="p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 border"
+          style={{
+            background: 'rgba(245, 158, 11, 0.08)',
+            borderColor: 'rgba(245, 158, 11, 0.35)'
+          }}
+        >
+          <div className="min-w-0">
+            <div className="text-[12.5px] font-extrabold text-amber-300 flex items-center gap-2">
+              <Zap className="w-4 h-4 shrink-0" />
+              <span>
+                {isRtl
+                  ? `قاعدة البيانات كبيرة (${perfInfo.dbSizeMB} MB · ${perfInfo.totalTrackedFiles} ملف) مما يثقل الأجهزة الضعيفة`
+                  : `Large local DB (${perfInfo.dbSizeMB} MB · ${perfInfo.totalTrackedFiles} files) may slow weak PCs`}
+              </span>
+            </div>
+            <p className="text-[11px] dim mt-0.5 leading-relaxed">
+              {isRtl
+                ? 'اضغط لتنظيف مخلفات البرمجة المعلقة (node_modules / .git / build) وضغط الذاكرة فوراً دون مسح ملفاتك المزامنة.'
+                : 'Click to safely clear pending dev/build junk (node_modules / .git / build) and vacuum DB without deleting synced files.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleOptimizeDb(true)}
+            disabled={optimizingDb}
+            className="btn btn-primary text-[11.5px] shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${optimizingDb ? 'animate-spin' : ''}`} />
+            <span>{isRtl ? 'تخفيف وتنظيف الآن' : 'Clean & Vacuum Now'}</span>
+          </button>
         </div>
       )}
 
@@ -1216,8 +1310,7 @@ export default function SettingsPage({
                 {[
                   { icon: Minimize2, title: t('settings.minimizeTitle'), desc: t('settings.minimizeDesc'), key: 'minimizeToTray' },
                   { icon: Rocket, title: t('settings.startOnBootTitle'), desc: t('settings.startOnBootDesc'), key: 'startOnBoot' },
-                  { icon: Bell, title: t('settings.notificationsTitle'), desc: t('settings.notificationsDesc'), key: 'notifications' },
-                  { icon: Zap, title: t('settings.perfLiteTitle'), desc: t('settings.perfLiteDesc'), key: 'perfLiteMode' }
+                  { icon: Bell, title: t('settings.notificationsTitle'), desc: t('settings.notificationsDesc'), key: 'notifications' }
                 ].map((item) => (
                   <div key={item.key} className="setting-row">
                     <div className="flex items-start gap-3 min-w-0">
@@ -1233,6 +1326,90 @@ export default function SettingsPage({
                     />
                   </div>
                 ))}
+
+                {/* Ultra-Light Performance Toggle */}
+                <div className="setting-row">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <Zap className="w-4 h-4 dim mt-0.5 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-[12px] font-bold text-white">{t('settings.perfLiteTitle')}</div>
+                      <div className="text-[10.5px] dim leading-relaxed mt-0.5">{t('settings.perfLiteDesc')}</div>
+                    </div>
+                  </div>
+                  <Toggle
+                    value={settings.perfLiteMode === 'true' || ((settings.perfLiteMode === 'auto' || !settings.perfLiteMode) && !!perfInfo?.isLowSpec)}
+                    onClick={() => {
+                      const active = settings.perfLiteMode === 'true' || ((settings.perfLiteMode === 'auto' || !settings.perfLiteMode) && !!perfInfo?.isLowSpec);
+                      onUpdateSetting('perfLiteMode', active ? 'false' : 'true');
+                    }}
+                  />
+                </div>
+
+                {/* Disable GPU Hardware Acceleration for very weak/old PCs */}
+                <div className="setting-row">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <Gauge className="w-4 h-4 dim mt-0.5 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-[12px] font-bold text-white">
+                        {isRtl ? 'وضع الأجهزة الضعيفة جداً (إيقاف تسريع GPU)' : 'Very Weak PC Mode (Disable GPU Acceleration)'}
+                      </div>
+                      <div className="text-[10.5px] dim leading-relaxed mt-0.5">
+                        {isRtl
+                          ? 'يوقف معالجة كرت الشاشة لتقليل الرام وتلافي التجمد على كروت Intel القديمة (يتطلب إعادة تشغيل البرنامج).'
+                          : 'Stops Chromium GPU process to save RAM and fix stalls on old integrated GPUs (requires restart).'}
+                      </div>
+                    </div>
+                  </div>
+                  <Toggle value={disableGpu} onClick={handleToggleDisableGpu} />
+                </div>
+              </div>
+            </Section>
+
+            {/* Low-Spec PC Memory & Database Optimizer */}
+            <Section
+              icon={HardDrive}
+              title={isRtl ? 'تحسين الذاكرة وسرعة قاعدة البيانات' : 'Memory & Database Speed Optimizer'}
+              desc={
+                isRtl
+                  ? 'ضغط قاعدة البيانات وتقليص استهلاك الرام على الأجهزة الضعيفة بدون حذف أي ملف مزامن.'
+                  : 'Compact SQLite database and reduce RAM footprint on low-spec PCs safely.'
+              }
+            >
+              {perfInfo && (
+                <div className="flex flex-wrap gap-2 mb-4">
+                  <StatusChip icon={Gauge} label={isRtl ? 'الذاكرة' : 'RAM'} value={`${perfInfo.ramGB} GB`} />
+                  <StatusChip icon={HardDrive} label={isRtl ? 'حجم القاعدة' : 'DB Size'} value={`${perfInfo.dbSizeMB} MB`} color={perfInfo.dbSizeMB > 10 ? 'var(--warning)' : 'var(--success)'} />
+                  <StatusChip icon={FolderOpen} label={isRtl ? 'الملفات' : 'Tracked'} value={String(perfInfo.totalTrackedFiles || 0)} />
+                  <StatusChip icon={Zap} label={isRtl ? 'المراقب' : 'Watcher'} value={perfInfo.watcherMode} color="var(--success)" />
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => handleOptimizeDb(false)}
+                  disabled={optimizingDb}
+                  className="btn btn-primary text-[11.5px]"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${optimizingDb ? 'animate-spin' : ''}`} />
+                  <span>{isRtl ? 'ضغط وتحسين قاعدة البيانات الآن' : 'Optimize & Vacuum Database'}</span>
+                </button>
+
+                {(perfInfo?.dbSizeMB > 8 || perfInfo?.pendingFiles > 5000) && (
+                  <button
+                    type="button"
+                    onClick={() => handleOptimizeDb(true)}
+                    disabled={optimizingDb}
+                    className="btn btn-outline text-[11.5px]"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      {isRtl
+                        ? 'تنظيف مخلفات البرمجة العالقة (node_modules / .git / build)'
+                        : 'Clean Pending Build/Dev Junk (node_modules / .git)'}
+                    </span>
+                  </button>
+                )}
               </div>
             </Section>
           </div>

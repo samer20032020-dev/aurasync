@@ -180,7 +180,7 @@ export default function FilesPage({
     if (refreshTick === 0) return undefined;
     const timer = setTimeout(() => {
       if (!document.hidden) refreshVisible();
-    }, 2500);
+    }, 4500);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshTick]);

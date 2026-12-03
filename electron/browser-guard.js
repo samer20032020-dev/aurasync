@@ -47,6 +47,21 @@ public class NativeGuardWatcher {
     public static volatile bool running = true;
     public static IntPtr lastHwnd = IntPtr.Zero;
     public static string lastTitle = "";
+    public static System.Collections.Generic.Dictionary<int, string> pidCache = new System.Collections.Generic.Dictionary<int, string>();
+
+    public static string GetProcNameCached(int pid) {
+        string name;
+        if (pidCache.TryGetValue(pid, out name)) return name;
+        try {
+            Process p = Process.GetProcessById(pid);
+            name = p.ProcessName.ToLower();
+            if (pidCache.Count > 256) pidCache.Clear();
+            pidCache[pid] = name;
+            return name;
+        } catch {
+            return null;
+        }
+    }
 
     public static void ScanAllVisible() {
         try {
@@ -56,8 +71,8 @@ public class NativeGuardWatcher {
                 GetWindowThreadProcessId(hWnd, out pid);
                 if (pid == 0) return true;
                 try {
-                    Process p = Process.GetProcessById((int)pid);
-                    string proc = p.ProcessName.ToLower();
+                    string proc = GetProcNameCached((int)pid);
+                    if (string.IsNullOrEmpty(proc)) return true;
                     bool isTarget = proc == "chrome" || proc == "msedge" || proc == "brave" || 
                                    proc == "firefox" || proc == "opera" || proc == "opera_gx" || 
                                    proc == "vivaldi" || proc == "arc" || proc == "tor" ||
@@ -85,7 +100,7 @@ public class NativeGuardWatcher {
         while (running) {
             try {
                 scanCounter++;
-                if (scanCounter >= 60) {
+                if (scanCounter >= 25) {
                     scanCounter = 0;
                     ScanAllVisible();
                 }
@@ -103,16 +118,17 @@ public class NativeGuardWatcher {
                         GetWindowThreadProcessId(fg, out pid);
                         if (pid != 0) {
                             try {
-                                Process p = Process.GetProcessById((int)pid);
-                                string name = p.ProcessName.ToLower();
-                                string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(title ?? ""));
-                                Console.WriteLine("FG|" + name + "|" + fg.ToInt64() + "|" + pid + "|" + b64);
+                                string name = GetProcNameCached((int)pid);
+                                if (!string.IsNullOrEmpty(name)) {
+                                    string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(title ?? ""));
+                                    Console.WriteLine("FG|" + name + "|" + fg.ToInt64() + "|" + pid + "|" + b64);
+                                }
                             } catch {}
                         }
                     }
                 }
             } catch {}
-            Thread.Sleep(25);
+            Thread.Sleep(110);
         }
     }
 

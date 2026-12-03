@@ -1,9 +1,12 @@
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const crypto = require('crypto');
 const db = require('./database');
 const { getProvider, hasAnyConnected, getConnectedProviders } = require('./cloud-providers');
 const { prepareSafeOutputPath } = require('./safe-path');
+
+const IS_LOW_SPEC_HOST = os.totalmem() <= 4.5 * 1024 * 1024 * 1024 || os.cpus().length <= 2;
 
 let _chokidarPromise = null;
 async function loadChokidar() {
@@ -272,7 +275,7 @@ class SyncEngine {
       } catch (err) {
         console.error('Error emitting debounced stats:', err);
       }
-    }, 250);
+    }, 850);
   }
 
   normalizePathKey(p) {
@@ -389,14 +392,23 @@ class SyncEngine {
     });
   }
 
-  // ---------- Exclusion rules ----------
+  // ---------- Exclusion rules (cached compiled RegExps for O(1) scan overhead) ----------
 
   getExcludePatterns() {
     const raw = db.getSetting('excludePatterns', '') || '';
-    return raw
+    if (this._excludeRawCache === raw && this._excludeListCache) {
+      return this._excludeListCache;
+    }
+    const list = raw
       .split(/[\n,;]+/)
       .map((s) => s.trim())
       .filter(Boolean);
+    this._excludeRawCache = raw;
+    this._excludeListCache = list;
+    this._excludeRegexCache = list.map((p) => {
+      try { return globToRegExp(p); } catch (_) { return null; }
+    }).filter(Boolean);
+    return list;
   }
 
   getMaxFileSizeBytes() {
@@ -406,13 +418,12 @@ class SyncEngine {
   }
 
   isExcluded(relativePath) {
-    const patterns = this.getExcludePatterns();
-    if (patterns.length === 0) return false;
-    const normalized = relativePath.split(path.sep).join('/');
-    for (const pattern of patterns) {
-      try {
-        if (globToRegExp(pattern).test(normalized)) return true;
-      } catch (_) {}
+    this.getExcludePatterns();
+    const regexes = this._excludeRegexCache;
+    if (!regexes || regexes.length === 0) return false;
+    const normalized = relativePath.indexOf('\\') !== -1 ? relativePath.split('\\').join('/') : relativePath;
+    for (let i = 0; i < regexes.length; i++) {
+      if (regexes[i].test(normalized)) return true;
     }
     return false;
   }
@@ -442,7 +453,16 @@ class SyncEngine {
     if (BUILTIN_IGNORED_FILES.has(base) || BUILTIN_IGNORED_FILES.has(baseLower)) return true;
     if (BUILTIN_IGNORED_EXTS.has(path.extname(fullPath).toLowerCase())) return true;
     const relativePath = path.relative(folderPath, fullPath);
-    if (relativePath && this.isExcluded(relativePath)) return true;
+    if (relativePath) {
+      // Reject events nested anywhere inside ignored dirs (e.g. node_modules\pkg\a.js or .git\objects\...)
+      const segments = relativePath.split(/[\\/]+/);
+      for (let i = 0; i < segments.length - 1; i++) {
+        const seg = segments[i];
+        if (!seg) continue;
+        if (seg.startsWith('.') || BUILTIN_IGNORED_DIRS.has(seg)) return true;
+      }
+      if (this.isExcluded(relativePath)) return true;
+    }
     return false;
   }
 
@@ -618,15 +638,14 @@ class SyncEngine {
     this.log('info', mainT('log.engineInit'));
     db.resetStuckSyncing();
 
-    // Preload chokidar once, then stagger directory watchers across ticks so initial UI stays smooth
     const folders = db.getFolders().filter((f) => !f.is_paused);
     if (folders.length > 0) {
-      await loadChokidar().catch(() => {});
+      // On Windows, native recursive fs.watch uses 1 kernel handle per root folder (no chokidar dir-tree explosion).
+      if (process.platform !== 'win32') {
+        await loadChokidar().catch(() => {});
+      }
       for (let i = 0; i < folders.length; i++) {
         this.watchFolder(folders[i]).catch(() => {});
-        if (i + 1 < folders.length) {
-          await new Promise((r) => setTimeout(r, 120));
-        }
       }
     }
 
@@ -636,7 +655,7 @@ class SyncEngine {
       if (hasAnyConnected()) {
         this.processQueue();
       }
-    }, 900);
+    }, 1800);
     this.scheduleReverseSync();
   }
 
@@ -1253,6 +1272,65 @@ class SyncEngine {
     return { downloaded, skipped };
   }
 
+  async _handleFileUnlink(folder, filePath) {
+    const relativePath = path.relative(folder.path, filePath);
+
+    let cleanMode = false;
+    try {
+      const fresh = db.getFolderById(folder.id);
+      cleanMode = !!(fresh && fresh.clean_mirror === 1);
+    } catch (_) {}
+
+    if (this.getSyncMode() === 'mirror' || cleanMode) {
+      await this.propagateDelete(filePath, relativePath);
+      return;
+    }
+
+    this.log(
+      'delete_ignored',
+      mainT('log.deleteIgnored', { name: relativePath }),
+      filePath
+    );
+    db.markFileLocalDeleted(filePath);
+    this.notify(mainT('notify.deleteTitle'), mainT('notify.deleteBody', { name: relativePath }));
+    this.emit('stats:updated', db.getAppStats());
+  }
+
+  async _handleDirUnlink(folder, dirPath) {
+    const relativePath = path.relative(folder.path, dirPath);
+
+    let cleanDirMode = false;
+    try {
+      const fresh = db.getFolderById(folder.id);
+      cleanDirMode = !!(fresh && fresh.clean_mirror === 1);
+    } catch (_) {}
+
+    if (this.getSyncMode() === 'mirror' || cleanDirMode) {
+      const tracked = db.getFilesUnderPath(folder.id, dirPath);
+      for (const file of tracked) {
+        await this.propagateDelete(file.local_path, file.relative_path);
+      }
+      this.log(
+        'delete_propagated',
+        mainT('log.deleteSynced', { name: relativePath }),
+        dirPath
+      );
+      return;
+    }
+
+    const trackedFiles = db.getFilesUnderPath(folder.id, dirPath);
+    if (trackedFiles.length === 0) return;
+    for (const file of trackedFiles) {
+      db.markFileLocalDeleted(file.local_path);
+    }
+    this.log(
+      'delete_ignored',
+      mainT('log.deleteIgnoredDir', { name: relativePath }),
+      dirPath
+    );
+    this.emit('stats:updated', db.getAppStats());
+  }
+
   async watchFolder(folder) {
     if (this.watchers.has(folder.id)) {
       this.unwatchFolder(folder.id);
@@ -1267,6 +1345,65 @@ class SyncEngine {
     this.watcherTokens.set(folder.id, watchToken);
     this.log('info', mainT('log.monitoring', { name: folder.name }));
 
+    // Fast Native Windows Recursive Kernel Watcher:
+    // Uses 1 OS handle per watched root folder (ReadDirectoryChangesW) instead of tens of thousands of handles in chokidar.
+    if (process.platform === 'win32') {
+      try {
+        const pendingTimers = new Map();
+        const nativeWatcher = fs.watch(folder.path, { recursive: true, persistent: true }, (_eventType, filename) => {
+          if (!filename || this.watcherTokens.get(folder.id) !== watchToken) return;
+          const fullPath = path.normalize(path.join(folder.path, String(filename)));
+          if (this.shouldIgnorePath(folder.path, fullPath)) return;
+
+          const key = this.normalizePathKey(fullPath);
+          const existingTimer = pendingTimers.get(key);
+          if (existingTimer) clearTimeout(existingTimer);
+
+          const timer = setTimeout(async () => {
+            pendingTimers.delete(key);
+            if (this.watcherTokens.get(folder.id) !== watchToken) return;
+
+            const freshFolder = db.getFolderById(folder.id);
+            if (!freshFolder || freshFolder.is_paused) return;
+
+            try {
+              const lstat = await fs.promises.lstat(fullPath);
+              if (lstat.isSymbolicLink()) return;
+              if (lstat.isDirectory()) {
+                await this.handleDirectoryAdd(freshFolder, fullPath);
+              } else if (lstat.isFile()) {
+                const tracked = db.getFileByPath(fullPath);
+                await this.handleFileAddOrChange(freshFolder, fullPath, tracked ? 'change' : 'add');
+              }
+            } catch (statErr) {
+              if (statErr && (statErr.code === 'ENOENT' || statErr.code === 'ENOTDIR')) {
+                const trackedFile = db.getFileByPath(fullPath);
+                if (trackedFile) {
+                  await this._handleFileUnlink(freshFolder, fullPath);
+                } else {
+                  await this._handleDirUnlink(freshFolder, fullPath);
+                }
+              }
+            }
+          }, 700);
+
+          pendingTimers.set(key, timer);
+        });
+
+        nativeWatcher._pendingTimers = pendingTimers;
+        nativeWatcher.on('error', (error) => {
+          if (error && (error.code === 'EPERM' || String(error.message).includes('EPERM') || error.code === 'ACCES' || error.code === 'EACCES')) {
+            return;
+          }
+          this.log('error', mainT('log.watcherError', { name: folder.name, error: error.message }));
+        });
+        this.watchers.set(folder.id, nativeWatcher);
+        return;
+      } catch (_) {
+        // Fallback to chokidar below if recursive watch is unsupported on this filesystem
+      }
+    }
+
     const chokidar = await loadChokidar();
     if (this.watcherTokens.get(folder.id) !== watchToken || !fs.existsSync(folder.path)) {
       return;
@@ -1274,9 +1411,9 @@ class SyncEngine {
 
     const watcher = chokidar.watch(folder.path, {
       persistent: true,
-      ignoreInitial: true, // Initial scan is handled comprehensively by scanAndSyncFolder
+      ignoreInitial: true,
       awaitWriteFinish: {
-        stabilityThreshold: 2500, // Debounce 2.5s after write ends
+        stabilityThreshold: 2500,
         pollInterval: 150
       },
       ignored: (targetPath) => this.shouldIgnorePath(folder.path, targetPath)
@@ -1284,79 +1421,11 @@ class SyncEngine {
 
     watcher.on('add', (filePath) => this.handleFileAddOrChange(folder, filePath, 'add'));
     watcher.on('change', (filePath) => this.handleFileAddOrChange(folder, filePath, 'change'));
-
-    // New folders (even completely empty ones) are created in the cloud too.
     watcher.on('addDir', (dirPath) => this.handleDirectoryAdd(folder, dirPath));
-
-    // ==========================================
-    // DELETION HANDLING (depends on the sync mode)
-    //  - 'safe'   : Zero-Deletion, local deletes NEVER touch Google Drive
-    //  - 'mirror' : full sync like OneDrive/Drive, local deletes move the
-    //               Drive copy to trash (recoverable for 30 days)
-    // ==========================================
-    watcher.on('unlink', async (filePath) => {
-      const relativePath = path.relative(folder.path, filePath);
-
-      // Latest-only projects mode: deletions propagate for this folder too
-      let cleanMode = false;
-      try {
-        const fresh = db.getFolderById(folder.id);
-        cleanMode = !!(fresh && fresh.clean_mirror === 1);
-      } catch (_) {}
-
-      if (this.getSyncMode() === 'mirror' || cleanMode) {
-        await this.propagateDelete(filePath, relativePath);
-        return;
-      }
-
-      // NEVER DELETE OR TRASH ON GOOGLE DRIVE IN SAFE MODE!
-      this.log(
-        'delete_ignored',
-        mainT('log.deleteIgnored', { name: relativePath }),
-        filePath
-      );
-      db.markFileLocalDeleted(filePath);
-      this.notify(mainT('notify.deleteTitle'), mainT('notify.deleteBody', { name: relativePath }));
-      this.emit('stats:updated', db.getAppStats());
-    });
-
-    watcher.on('unlinkDir', async (dirPath) => {
-      const relativePath = path.relative(folder.path, dirPath);
-
-      let cleanDirMode = false;
-      try {
-        const fresh = db.getFolderById(folder.id);
-        cleanDirMode = !!(fresh && fresh.clean_mirror === 1);
-      } catch (_) {}
-
-      if (this.getSyncMode() === 'mirror' || cleanDirMode) {
-        const tracked = db.getFilesUnderPath(folder.id, dirPath);
-        for (const file of tracked) {
-          await this.propagateDelete(file.local_path, file.relative_path);
-        }
-        this.log(
-          'delete_propagated',
-          mainT('log.deleteSynced', { name: relativePath }),
-          dirPath
-        );
-        return;
-      }
-
-      // NEVER DELETE DIRECTORIES ON GOOGLE DRIVE IN SAFE MODE!
-      const trackedFiles = db.getFilesUnderPath(folder.id, dirPath);
-      for (const file of trackedFiles) {
-        db.markFileLocalDeleted(file.local_path);
-      }
-      this.log(
-        'delete_ignored',
-        mainT('log.deleteIgnoredDir', { name: relativePath }),
-        dirPath
-      );
-      this.emit('stats:updated', db.getAppStats());
-    });
+    watcher.on('unlink', (filePath) => this._handleFileUnlink(folder, filePath));
+    watcher.on('unlinkDir', (dirPath) => this._handleDirUnlink(folder, dirPath));
 
     watcher.on('error', (error) => {
-      // Suppress Windows EPERM / permission denied on legacy virtual junction points (e.g. Documents\My Videos, My Music, My Pictures)
       if (error && (error.code === 'EPERM' || String(error.message).includes('EPERM') || error.code === 'EACCES')) {
         return;
       }
@@ -1372,6 +1441,10 @@ class SyncEngine {
     }
     const watcher = this.watchers.get(folderId);
     if (watcher) {
+      if (watcher._pendingTimers) {
+        for (const t of watcher._pendingTimers.values()) clearTimeout(t);
+        watcher._pendingTimers.clear();
+      }
       watcher.close();
       this.watchers.delete(folderId);
     }
@@ -1403,7 +1476,13 @@ class SyncEngine {
     }
     this.reverseInFlight.clear();
     for (const watcher of this.watchers.values()) {
-      try { watcher.close(); } catch (_) {}
+      try {
+        if (watcher._pendingTimers) {
+          for (const t of watcher._pendingTimers.values()) clearTimeout(t);
+          watcher._pendingTimers.clear();
+        }
+        watcher.close();
+      } catch (_) {}
     }
     this.watchers.clear();
     for (const entry of this.retryTimers.values()) {
@@ -1565,13 +1644,14 @@ class SyncEngine {
   // Live concurrency limit from settings (1-24, default 4). More parallel
   // uploads = higher total throughput, bounded by the provider's API limits.
   getMaxConcurrentUploads() {
-    let n = 8;
+    let n = IS_LOW_SPEC_HOST ? 3 : 8;
     try {
-      const raw = parseInt(db.getSetting('maxConcurrentUploads', '8'), 10);
+      const raw = parseInt(db.getSetting('maxConcurrentUploads', IS_LOW_SPEC_HOST ? '3' : '8'), 10);
       if (!isNaN(raw)) n = raw;
     } catch (_) {}
     if (n < 1) n = 1;
     if (n > 32) n = 32;
+    if (IS_LOW_SPEC_HOST && n > 4) n = 4;
     return n;
   }
 
@@ -2339,23 +2419,22 @@ class SyncEngine {
 
       while (stack.length > 0) {
         const currentDir = stack.pop();
-        let list = [];
+        let entries = [];
         try {
-          list = fs.readdirSync(currentDir);
+          entries = await fs.promises.readdir(currentDir, { withFileTypes: true });
         } catch (_) {
           continue;
         }
 
-        for (const file of list) {
-          const fullPath = path.join(currentDir, file);
+        for (const entry of entries) {
+          if (entry.isSymbolicLink()) continue; // avoid symlink loops / duplicates
+          const fullPath = path.join(currentDir, entry.name);
           if (this.shouldIgnorePath(folder.path, fullPath)) continue;
           try {
-            const lstat = fs.lstatSync(fullPath);
-            if (lstat.isSymbolicLink()) continue; // avoid symlink loops / duplicates
-            if (lstat.isDirectory()) {
+            if (entry.isDirectory()) {
               stack.push(fullPath);
-            } else if (lstat.isFile()) {
-              const stat = fs.statSync(fullPath);
+            } else if (entry.isFile()) {
+              const stat = await fs.promises.stat(fullPath);
               if (this.isOverSizeLimit(fullPath, stat.size)) continue;
               results.push({ fullPath, stat });
               filesSinceYield++;
