@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.DialogInterface;
@@ -73,6 +74,7 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> filePathCallback;
     private volatile String pendingSharedFilesJson = "[]";
     private volatile String pendingOAuthPayloadJson = null;
+    private volatile boolean pendingOpenUpdateSheet = false;
     private volatile boolean pageLoaded = false;
     private volatile ServerSocket oauthServerSocket = null;
     private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
@@ -263,6 +265,7 @@ public class MainActivity extends Activity {
                 pageLoaded = true;
                 deliverPendingSharedFiles();
                 deliverPendingOAuthCallback();
+                deliverPendingUpdateTrigger();
             }
         });
 
@@ -401,8 +404,29 @@ public class MainActivity extends Activity {
         return null;
     }
 
+    private void deliverPendingUpdateTrigger() {
+        if (!pendingOpenUpdateSheet || !pageLoaded || webView == null) return;
+        pendingOpenUpdateSheet = false;
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (webView != null) {
+                    webView.evaluateJavascript(
+                        "window.__aurasync_open_update_sheet = true;" +
+                        "window.dispatchEvent(new CustomEvent('aurasync:open-update'));",
+                        null
+                    );
+                }
+            }
+        });
+    }
+
     private void handleIncomingIntent(final Intent intent) {
         if (intent == null) return;
+        if (intent.getBooleanExtra("open_update_sheet", false)) {
+            pendingOpenUpdateSheet = true;
+            deliverPendingUpdateTrigger();
+        }
         final String action = intent.getAction();
         if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
             Uri dataUri = intent.getData();
@@ -748,8 +772,7 @@ public class MainActivity extends Activity {
             }
         }
 
-        @JavascriptInterface
-        public void showLocalNotification(final String title, final String body) {
+        private void dispatchNotification(final String title, final String body, final boolean openUpdateSheet) {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
@@ -762,23 +785,51 @@ public class MainActivity extends Activity {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     NotificationChannel ch = new NotificationChannel(
                         NOTIFICATION_CHANNEL_ID,
-                        "AuraSync Transfers",
+                        "AuraSync Transfers & Updates",
                         NotificationManager.IMPORTANCE_DEFAULT
                     );
                     nm.createNotificationChannel(ch);
                 }
 
+                Intent launchIntent = new Intent(MainActivity.this, MainActivity.class);
+                launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                if (openUpdateSheet) {
+                    launchIntent.putExtra("open_update_sheet", true);
+                }
+                int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    piFlags |= PendingIntent.FLAG_IMMUTABLE;
+                }
+                PendingIntent contentIntent = PendingIntent.getActivity(
+                    MainActivity.this,
+                    openUpdateSheet ? 9102 : 9101,
+                    launchIntent,
+                    piFlags
+                );
+
                 Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     ? new Notification.Builder(MainActivity.this, NOTIFICATION_CHANNEL_ID)
                     : new Notification.Builder(MainActivity.this);
 
-                builder.setSmallIcon(android.R.drawable.stat_sys_upload_done)
+                builder.setSmallIcon(openUpdateSheet ? android.R.drawable.stat_sys_download_done : android.R.drawable.stat_sys_upload_done)
                     .setContentTitle(title != null && !title.isEmpty() ? title : "AuraSync")
                     .setContentText(body != null ? body : "")
+                    .setContentIntent(contentIntent)
                     .setAutoCancel(true);
 
-                nm.notify((int) (System.currentTimeMillis() & 0x7fffffff), builder.build());
+                int notifId = openUpdateSheet ? 9102 : (int) (System.currentTimeMillis() & 0x7fffffff);
+                nm.notify(notifId, builder.build());
             } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void showLocalNotification(final String title, final String body) {
+            dispatchNotification(title, body, false);
+        }
+
+        @JavascriptInterface
+        public void showUpdateNotification(final String title, final String body) {
+            dispatchNotification(title, body, true);
         }
 
         @JavascriptInterface

@@ -87,7 +87,7 @@ function getExpectedPinLength() {
 }
 
 export default function MobileApp({
-  version = '1.0.68',
+  version = '1.0.69',
   onSwitchToDesktop,
 }) {
   const { language, setLanguage } = useTranslation();
@@ -115,6 +115,7 @@ export default function MobileApp({
 
   // Optional update sheet & quick sign-in screen
   const [availableUpdate, setAvailableUpdate] = useState(() => mobileEngine.cachedUpdate || null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [showUpdateSheet, setShowUpdateSheet] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const [updateProgress, setUpdateProgress] = useState(null);
@@ -138,6 +139,7 @@ export default function MobileApp({
   const toastTimerRef = useRef(null);
   const mainScrollRef = useRef(null);
   const isAuthenticatingRef = useRef(false);
+  const lastUpdateCheckRef = useRef(0);
 
   useEffect(() => {
     isAuthenticatingRef.current = isAuthenticating;
@@ -234,14 +236,129 @@ export default function MobileApp({
     };
   }, []);
 
-  // Background check for APK updates (non-blocking)
-  useEffect(() => {
-    mobileEngine.checkForMobileUpdates?.(version).then((info) => {
+  // Check for updates (auto background + manual 1-tap header button)
+  const checkUpdatesNow = useCallback(async ({ manual = false, openIfAvailable = false } = {}) => {
+    const now = Date.now();
+    if (!manual && now - lastUpdateCheckRef.current < 5 * 60 * 1000) return null;
+    lastUpdateCheckRef.current = now;
+
+    if (manual) {
+      setCheckingUpdate(true);
+      if (
+        !mobileEngine.isNative &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'default'
+      ) {
+        Notification.requestPermission?.().catch(() => {});
+      }
+    }
+
+    try {
+      const info = await mobileEngine.checkForMobileUpdates?.(version, { notify: true });
       if (info && info.hasUpdate) {
         setAvailableUpdate(info);
+        if (manual || openIfAvailable) {
+          setShowUpdateSheet(true);
+        } else {
+          showToast(
+            mt(isRtl, `تحديث جديد متاح v${info.latestVersion}`, `Update available v${info.latestVersion}`),
+            'success'
+          );
+        }
+        return info;
       }
-    }).catch(() => {});
-  }, [version]);
+
+      if (info && info.hasUpdate === false) {
+        setAvailableUpdate(null);
+      }
+
+      if (manual) {
+        let hasWaitingSw = false;
+        try {
+          const reg = await navigator.serviceWorker?.getRegistration?.();
+          hasWaitingSw = Boolean(reg?.waiting);
+        } catch (_) {}
+
+        if (hasWaitingSw && !mobileEngine.isNative) {
+          showToast(mt(isRtl, 'جاري تحديث نسخة الويب فوراً...', 'Refreshing web app update…'), 'success');
+          await mobileEngine.applyPwaUpdate?.();
+        } else if (info === null) {
+          showToast(mt(isRtl, 'تعذر التحقق من التحديثات حالياً', 'Unable to check updates right now'), 'warn');
+        } else {
+          showToast(mt(isRtl, `✓ أنت على أحدث إصدار v${version}`, `✓ Up to date (v${version})`), 'success');
+        }
+      }
+      return info;
+    } finally {
+      if (manual) setCheckingUpdate(false);
+    }
+  }, [version, isRtl, showToast]);
+
+  const handleUpdateButtonClick = useCallback(() => {
+    triggerHaptic(18);
+    if (checkingUpdate) return;
+    if (availableUpdate?.hasUpdate) {
+      setShowUpdateSheet(true);
+      return;
+    }
+    checkUpdatesNow({ manual: true, openIfAvailable: true });
+  }, [checkingUpdate, availableUpdate, checkUpdatesNow]);
+
+  // Initial check, resume cooldown check, and notification tap deep-open triggers
+  useEffect(() => {
+    checkUpdatesNow({ manual: false });
+
+    const consumeOpenFlag = () => {
+      if (typeof window !== 'undefined' && window.__aurasync_open_update_sheet) {
+        window.__aurasync_open_update_sheet = false;
+        if (mobileEngine.cachedUpdate?.hasUpdate) {
+          setAvailableUpdate(mobileEngine.cachedUpdate);
+          setShowUpdateSheet(true);
+        } else {
+          checkUpdatesNow({ manual: true, openIfAvailable: true });
+        }
+      }
+    };
+    consumeOpenFlag();
+
+    if (typeof window !== 'undefined' && window.location.search.includes('open_update=1')) {
+      try {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('open_update');
+        window.history.replaceState({}, '', cleanUrl.toString());
+      } catch (_) {}
+      checkUpdatesNow({ manual: true, openIfAvailable: true });
+    }
+
+    const onOpenEvent = () => {
+      if (mobileEngine.cachedUpdate?.hasUpdate) {
+        setAvailableUpdate(mobileEngine.cachedUpdate);
+        setShowUpdateSheet(true);
+      } else {
+        checkUpdatesNow({ manual: true, openIfAvailable: true });
+      }
+    };
+    const onResumeCheck = () => {
+      if (document.visibilityState === 'visible') {
+        checkUpdatesNow({ manual: false });
+      }
+    };
+    const onSwMessage = (event) => {
+      if (event?.data?.type === 'OPEN_UPDATE_SHEET') {
+        onOpenEvent();
+      }
+    };
+
+    window.addEventListener('aurasync:open-update', onOpenEvent);
+    document.addEventListener('visibilitychange', onResumeCheck);
+    navigator.serviceWorker?.addEventListener?.('message', onSwMessage);
+    return () => {
+      window.removeEventListener('aurasync:open-update', onOpenEvent);
+      document.removeEventListener('visibilitychange', onResumeCheck);
+      navigator.serviceWorker?.removeEventListener?.('message', onSwMessage);
+    };
+  }, [checkUpdatesNow]);
 
   // First-launch permissions prompt
   useEffect(() => {
@@ -622,6 +739,70 @@ export default function MobileApp({
                 {mt(isRtl, 'أوفلاين', 'Offline')}
               </MobileStatusPill>
             )}
+
+            <button
+              type="button"
+              onClick={handleUpdateButtonClick}
+              disabled={checkingUpdate}
+              aria-busy={checkingUpdate}
+              aria-label={
+                availableUpdate?.hasUpdate
+                  ? mt(isRtl, `تحديث متاح v${availableUpdate.latestVersion}`, `Update available v${availableUpdate.latestVersion}`)
+                  : mt(isRtl, 'التحقق من التحديثات', 'Check for updates')
+              }
+              title={
+                availableUpdate?.hasUpdate
+                  ? mt(isRtl, `تحديث متاح v${availableUpdate.latestVersion}`, `Update v${availableUpdate.latestVersion}`)
+                  : mt(isRtl, 'تحديث التطبيق', 'Update App')
+              }
+              className="m-press m-touch-target"
+              style={{
+                position: 'relative',
+                width: 44,
+                height: 44,
+                borderRadius: 13,
+                background: availableUpdate?.hasUpdate ? 'var(--m-success-soft)' : 'var(--m-bg-surface-2)',
+                border: `1px solid ${availableUpdate?.hasUpdate ? 'var(--m-success-border)' : 'var(--m-border-subtle)'}`,
+                color: availableUpdate?.hasUpdate ? 'var(--m-success)' : 'var(--m-accent)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: checkingUpdate ? 'wait' : 'pointer',
+              }}
+            >
+              <svg
+                className={checkingUpdate && !liteMode ? 'm-spin' : undefined}
+                viewBox="0 0 24 24"
+                width="18"
+                height="18"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                <path d="M16 16h5v5" />
+              </svg>
+              {availableUpdate?.hasUpdate && !checkingUpdate && (
+                <span
+                  aria-hidden="true"
+                  style={{
+                    position: 'absolute',
+                    top: 6,
+                    insetInlineEnd: 6,
+                    width: 8,
+                    height: 8,
+                    borderRadius: '50%',
+                    background: 'var(--m-success)',
+                    border: '1.5px solid var(--m-bg-surface)',
+                  }}
+                />
+              )}
+            </button>
 
             {biometricEnabled && (
               <button
@@ -1120,6 +1301,13 @@ export default function MobileApp({
                 variant="primary"
                 onClick={() => {
                   triggerHaptic(25);
+                  if (!mobileEngine.isNative && typeof navigator !== 'undefined' && /iPhone|iPad|iPod/i.test(navigator.userAgent || '')) {
+                    setIsUpdating(true);
+                    setUpdateProgress(65);
+                    setUpdateStatus(mt(isRtl, 'جاري تحديث نسخة الآيفون والويب...', 'Refreshing iPhone / Web app…'));
+                    mobileEngine.applyPwaUpdate?.();
+                    return;
+                  }
                   setIsUpdating(true);
                   setUpdateProgress(10);
                   setUpdateStatus(mt(isRtl, 'بدء التنزيل...', 'Starting download…'));
@@ -1142,7 +1330,7 @@ export default function MobileApp({
                   );
                 }}
               >
-                {mt(isRtl, 'تحديث الآن', 'Update Now')}
+                {mt(isRtl, 'تحديث وتثبيت الآن', 'Update Now')}
               </MobileButton>
             </div>
           )

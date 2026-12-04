@@ -1,4 +1,4 @@
-const CACHE_NAME = 'aurasync-pwa-v2';
+const CACHE_NAME = 'aurasync-pwa-v3';
 
 const CORE_ASSETS = ['./', './index.html', './manifest.webmanifest', './pwa-icon.png'];
 
@@ -27,6 +27,39 @@ self.addEventListener('activate', (event) => {
     caches.keys()
       .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('message', (event) => {
+  const msg = event.data;
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  } else if (msg.type === 'CLEAR_CACHE') {
+    event.waitUntil(
+      caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+    );
+  }
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const openUpdate = Boolean(event.notification?.data?.openUpdate);
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if ('focus' in client) {
+          if (openUpdate) {
+            try { client.postMessage({ type: 'OPEN_UPDATE_SHEET' }); } catch (_) {}
+          }
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(openUpdate ? './?mobile=1&open_update=1' : './?mobile=1');
+      }
+      return undefined;
+    })
   );
 });
 

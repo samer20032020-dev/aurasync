@@ -20,10 +20,12 @@ const STORAGE_KEY_OAUTH_CFG = 'aurasync_mobile_oauth_cfg';
 const STORAGE_KEY_PKCE_TMP  = 'aurasync_mobile_web_pkce';
 const STORAGE_KEY_WEBAUTHN  = 'aurasync_mobile_webauthn_cred';
 const STORAGE_KEY_PERMS_OK  = 'aurasync_mobile_perms_granted';
+const STORAGE_KEY_NOTIFIED_UPD = 'aurasync_mobile_notified_update';
 
 const MOBILE_FOLDER_NAME    = 'aurasync-mobile';
 const MOBILE_PWA_URL        = 'https://samer20032020-dev.github.io/aurasync/mobile/';
 const GITHUB_RELEASES_API   = 'https://api.github.com/repos/samer20032020-dev/aurasync/releases?per_page=10';
+const GITHUB_VERSION_JSON   = 'https://raw.githubusercontent.com/samer20032020-dev/aurasync/main/version.json';
 const PKCE_TTL_MS           = 10 * 60 * 1000;
 const PIN_KDF_ITERATIONS    = 10000;
 const CHUNKED_THRESHOLD     = 4 * 1024 * 1024;
@@ -275,6 +277,7 @@ class MobileEngine {
       backupAudio:              true,
       wifiOnly:                 false,
       chargingOnly:             false,
+      updateNotifications:      true,
       selectedCloud:            'google',
       permissions: {
         photos:        false,
@@ -2176,45 +2179,168 @@ class MobileEngine {
     };
   }
 
-  // ─── In-App APK Auto-Update ──────────────────────────────────────────────────
+  // ─── In-App APK & PWA Auto-Update ────────────────────────────────────────────
 
-  async checkForMobileUpdates(currentVersion = '1.0.68') {
+  async checkForMobileUpdates(currentVersion = '1.0.69', options = {}) {
+    const shouldNotify = options.notify !== false;
+    const forceNotify = Boolean(options.forceNotify);
+
+    // Best-effort ServiceWorker check so iPhone / Web PWA immediately detects new deploys
+    try {
+      if (typeof navigator !== 'undefined' && navigator.serviceWorker?.getRegistration) {
+        navigator.serviceWorker.getRegistration().then((reg) => reg?.update?.()).catch(() => {});
+      }
+    } catch (_) {}
+
+    let info = null;
     try {
       const res = await fetch(GITHUB_RELEASES_API, {
+        cache: 'no-store',
         headers: { Accept: 'application/vnd.github.v3+json' }
       });
-      if (!res.ok) return null;
-      const releases = await res.json();
-      if (!Array.isArray(releases)) return null;
+      if (res.ok) {
+        const releases = await res.json();
+        if (Array.isArray(releases)) {
+          const mobileRelease = releases.find((r) => {
+            const tag = String(r.tag_name || '').toLowerCase();
+            const assets = r.assets || [];
+            return (tag.startsWith('v1.0.') || String(r.name || '').toLowerCase().includes('mobile'))
+              && assets.some((a) => /\.apk$/i.test(a.name));
+          });
+          if (mobileRelease) {
+            const latest = String(mobileRelease.tag_name || '').replace(/^v/i, '').trim();
+            const apkAsset = (mobileRelease.assets || []).find((a) => /\.apk$/i.test(a.name));
+            if (apkAsset) {
+              if (compareSemver(latest, currentVersion) <= 0) {
+                this.cachedUpdate = null;
+                return { hasUpdate: false, latestVersion: latest };
+              }
+              info = {
+                hasUpdate: true,
+                latestVersion: latest,
+                apkUrl: apkAsset.browser_download_url,
+                sha256: typeof apkAsset.digest === 'string' && apkAsset.digest.startsWith('sha256:')
+                  ? apkAsset.digest.slice('sha256:'.length).trim()
+                  : '',
+                releaseNotes: mobileRelease.body || ''
+              };
+            }
+          }
+        }
+      }
+    } catch (_) {}
 
-      const mobileRelease = releases.find((r) => {
-        const tag = String(r.tag_name || '').toLowerCase();
-        const assets = r.assets || [];
-        return (tag.startsWith('v1.0.') || String(r.name || '').toLowerCase().includes('mobile'))
-          && assets.some((a) => /\.apk$/i.test(a.name));
-      });
-      if (!mobileRelease) return null;
+    // Fallback to raw version.json if GitHub Releases API is rate-limited
+    if (!info) {
+      try {
+        const vRes = await fetch(`${GITHUB_VERSION_JSON}?t=${Date.now()}`, { cache: 'no-store' });
+        if (vRes.ok) {
+          const manifest = await vRes.json();
+          const latest = String(manifest?.mobileVersion || '').replace(/^v/i, '').trim();
+          if (latest) {
+            if (compareSemver(latest, currentVersion) <= 0) {
+              this.cachedUpdate = null;
+              return { hasUpdate: false, latestVersion: latest };
+            }
+            info = {
+              hasUpdate: true,
+              latestVersion: latest,
+              apkUrl: manifest.apkUrl || `https://github.com/samer20032020-dev/aurasync/releases/download/v${latest}/AuraSync-v${latest}.apk`,
+              sha256: '',
+              releaseNotes: ''
+            };
+          }
+        }
+      } catch (_) {}
+    }
 
-      const latest = String(mobileRelease.tag_name || '').replace(/^v/i, '').trim();
-      const apkAsset = (mobileRelease.assets || []).find((a) => /\.apk$/i.test(a.name));
-      if (!apkAsset || compareSemver(latest, currentVersion) <= 0) {
-        return { hasUpdate: false, latestVersion: latest };
+    if (!info) return null;
+
+    this.cachedUpdate = info;
+    this.notifyListeners('update_available', info);
+    if (shouldNotify) {
+      this.notifyUpdateAvailable(info, { force: forceNotify }).catch(() => {});
+    }
+    return info;
+  }
+
+  async notifyUpdateAvailable(info, { force = false } = {}) {
+    if (!info || !info.hasUpdate || !info.latestVersion) return false;
+    try {
+      if (!force && typeof localStorage !== 'undefined') {
+        const prev = localStorage.getItem(STORAGE_KEY_NOTIFIED_UPD);
+        if (prev === info.latestVersion) return false;
+      }
+      const isAr = (this.settings?.language || 'ar') === 'ar';
+      const title = isAr
+        ? `تحديث AuraSync متوفر v${info.latestVersion}`
+        : `AuraSync Update Available v${info.latestVersion}`;
+      const body = isAr
+        ? 'اضغط هنا لتنزيل وتثبيت التحديث الجديد بسهولة'
+        : 'Tap to download and install the latest update';
+
+      let sent = false;
+      if (this.settings?.updateNotifications !== false) {
+        if (typeof window !== 'undefined' && window.AuraSyncAndroid?.showUpdateNotification) {
+          window.AuraSyncAndroid.showUpdateNotification(title, body);
+          sent = true;
+        } else if (typeof window !== 'undefined' && window.AuraSyncAndroid?.showLocalNotification) {
+          window.AuraSyncAndroid.showLocalNotification(title, body);
+          sent = true;
+        } else if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+          if (navigator.serviceWorker?.ready) {
+            const reg = await navigator.serviceWorker.ready;
+            if (reg?.showNotification) {
+              await reg.showNotification(title, {
+                body,
+                icon: './pwa-icon.png',
+                tag: 'aurasync-update',
+                data: { openUpdate: true }
+              });
+              sent = true;
+            }
+          }
+          if (!sent) {
+            const notif = new Notification(title, { body, icon: './pwa-icon.png', tag: 'aurasync-update' });
+            notif.onclick = () => {
+              try { window.focus(); } catch (_) {}
+              window.dispatchEvent(new CustomEvent('aurasync:open-update'));
+            };
+            sent = true;
+          }
+        }
       }
 
-      const info = {
-        hasUpdate: true,
-        latestVersion: latest,
-        apkUrl: apkAsset.browser_download_url,
-        sha256: typeof apkAsset.digest === 'string' && apkAsset.digest.startsWith('sha256:')
-          ? apkAsset.digest.slice('sha256:'.length).trim()
-          : '',
-        releaseNotes: mobileRelease.body || ''
-      };
-      this.cachedUpdate = info;
-      this.notifyListeners('update_available', info);
-      return info;
+      if (sent && typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_KEY_NOTIFIED_UPD, info.latestVersion);
+      }
+      return sent;
     } catch (_) {
-      return null;
+      return false;
+    }
+  }
+
+  async applyPwaUpdate() {
+    try {
+      if (typeof caches !== 'undefined' && caches.keys) {
+        const keys = await caches.keys();
+        await Promise.all(keys.filter((k) => k.startsWith('aurasync-pwa-')).map((k) => caches.delete(k)));
+      }
+      if (typeof navigator !== 'undefined' && navigator.serviceWorker?.getRegistration) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg?.waiting) {
+          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        }
+        await reg?.update?.().catch(() => {});
+      }
+      if (typeof window !== 'undefined') {
+        const base = window.location.pathname || '/';
+        window.location.replace(`${base}?mobile=1&v=${Date.now()}`);
+      }
+      return true;
+    } catch (_) {
+      if (typeof window !== 'undefined') window.location.reload();
+      return true;
     }
   }
 
