@@ -77,6 +77,7 @@ public class MainActivity extends Activity {
     private volatile String pendingOAuthPayloadJson = null;
     private volatile boolean pendingOpenUpdateSheet = false;
     private volatile boolean pageLoaded = false;
+    private volatile boolean activityResumed = false;
     private volatile ServerSocket oauthServerSocket = null;
     private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
 
@@ -128,6 +129,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        activityResumed = false;
         try {
             if (webView != null) {
                 webView.onPause();
@@ -139,9 +141,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        activityResumed = true;
         try {
             if (webView != null) {
                 webView.onResume();
+                deliverPendingOAuthCallback();
                 if (pageLoaded) {
                     webView.post(new Runnable() {
                         @Override
@@ -670,7 +674,7 @@ public class MainActivity extends Activity {
     }
 
     private void deliverPendingOAuthCallback() {
-        if (pendingOAuthPayloadJson != null && webView != null) {
+        if (pendingOAuthPayloadJson != null && pageLoaded && activityResumed && webView != null) {
             final String payload = pendingOAuthPayloadJson;
             pendingOAuthPayloadJson = null;
             final String js = "if (window.onAuraSyncOAuthCallback) { window.onAuraSyncOAuthCallback(" + payload + "); }";
@@ -1135,76 +1139,22 @@ public class MainActivity extends Activity {
                         });
 
                         while (oauthServerSocket == thisServer && !thisServer.isClosed()) {
-                            Socket client = thisServer.accept();
+                            final Socket client = thisServer.accept();
                             if (client.getInetAddress() == null || !client.getInetAddress().isLoopbackAddress()) {
                                 try { client.close(); } catch (Exception ignored) {}
                                 continue;
                             }
-                            boolean doneWithServer = false;
-                            try {
-                                BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
-                                String reqLine = reader.readLine();
-                                while (true) {
-                                    String h = reader.readLine();
-                                    if (h == null || h.isEmpty()) break;
+                            // Handle each browser TCP socket concurrently with a short read timeout
+                            // so Chrome speculative preconnect sockets never stall the GET /?code= request.
+                            ioExecutor.execute(new Runnable() {
+                                @Override
+                                public void run() {
+                                    handleOAuthClientSocket(
+                                        client, thisServer, prov, expectedState,
+                                        codeVerifier, redirectUri, customClientId
+                                    );
                                 }
-                                if (reqLine == null || reqLine.trim().isEmpty() || reqLine.contains("favicon.ico")) {
-                                    if (reqLine != null && reqLine.contains("favicon.ico")) {
-                                        writeHttpHtml(client, 404, "<html><body></body></html>");
-                                    }
-                                    continue;
-                                }
-
-                                Map<String, String> params = parseQueryFromRequestLine(reqLine);
-                                String errParam = params.get("error");
-                                String codeParam = params.get("code");
-                                String stateParam = params.get("state");
-
-                                if (errParam != null && !errParam.isEmpty()) {
-                                    writeHttpHtml(client, 400, buildOAuthResultHtml(false, "Sign-in cancelled or failed. Return to AuraSync."));
-                                    sendOAuthErrorToWeb(prov, params.get("error_description") != null ? params.get("error_description") : errParam);
-                                    doneWithServer = true;
-                                } else if (codeParam != null && !codeParam.isEmpty()) {
-                                    if (!expectedState.equals(stateParam)) {
-                                        writeHttpHtml(client, 400, buildOAuthResultHtml(false, "Security state mismatch. Please try again."));
-                                        sendOAuthErrorToWeb(prov, "OAuth state mismatch (CSRF)");
-                                        doneWithServer = true;
-                                    } else {
-                                        writeHttpHtml(client, 200, buildOAuthResultHtml(true, "Connected! Returning to AuraSync..."));
-
-                                        JSONObject payload = new JSONObject();
-                                        payload.put("provider", prov);
-                                        payload.put("code", codeParam);
-                                        payload.put("codeVerifier", codeVerifier);
-                                        payload.put("redirectUri", redirectUri);
-                                        payload.put("state", expectedState);
-                                        if (customClientId != null && !customClientId.isEmpty()) {
-                                            payload.put("clientId", customClientId);
-                                        }
-
-                                        pendingOAuthPayloadJson = payload.toString();
-                                        runOnUiThread(new Runnable() {
-                                            @Override
-                                            public void run() {
-                                                try {
-                                                    Intent resume = new Intent(MainActivity.this, MainActivity.class);
-                                                    resume.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                                                    startActivity(resume);
-                                                } catch (Exception ignored) {}
-                                                deliverPendingOAuthCallback();
-                                            }
-                                        });
-                                        doneWithServer = true;
-                                    }
-                                } else {
-                                    writeHttpHtml(client, 200, buildOAuthResultHtml(true, "Waiting for authorization..."));
-                                }
-                            } catch (Exception clientEx) {
-                                // Ignore transient browser preconnect / broken pipe without aborting loopback listener
-                            } finally {
-                                try { client.close(); } catch (Exception ignored) {}
-                            }
-                            if (doneWithServer) break;
+                            });
                         }
                     } catch (Exception ex) {
                         if (server == null || oauthServerSocket == server) {
@@ -1602,6 +1552,81 @@ public class MainActivity extends Activity {
                     || host.endsWith(".githubusercontent.com");
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    private void handleOAuthClientSocket(
+            final Socket client,
+            final ServerSocket thisServer,
+            final String prov,
+            final String expectedState,
+            final String codeVerifier,
+            final String redirectUri,
+            final String customClientId
+    ) {
+        try {
+            client.setSoTimeout(4000);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
+            String reqLine = reader.readLine();
+            while (true) {
+                String h = reader.readLine();
+                if (h == null || h.isEmpty()) break;
+            }
+            if (reqLine == null || reqLine.trim().isEmpty() || reqLine.contains("favicon.ico")) {
+                if (reqLine != null && reqLine.contains("favicon.ico")) {
+                    writeHttpHtml(client, 404, "<html><body></body></html>");
+                }
+                return;
+            }
+
+            Map<String, String> params = parseQueryFromRequestLine(reqLine);
+            String errParam = params.get("error");
+            String codeParam = params.get("code");
+            String stateParam = params.get("state");
+
+            if (errParam != null && !errParam.isEmpty()) {
+                writeHttpHtml(client, 400, buildOAuthResultHtml(false, "Sign-in cancelled or failed. Return to AuraSync."));
+                sendOAuthErrorToWeb(prov, params.get("error_description") != null ? params.get("error_description") : errParam);
+                closeSocketIfCurrent(thisServer);
+            } else if (codeParam != null && !codeParam.isEmpty()) {
+                if (!expectedState.equals(stateParam)) {
+                    writeHttpHtml(client, 400, buildOAuthResultHtml(false, "Security state mismatch. Please try again."));
+                    sendOAuthErrorToWeb(prov, "OAuth state mismatch (CSRF)");
+                    closeSocketIfCurrent(thisServer);
+                } else {
+                    writeHttpHtml(client, 200, buildOAuthResultHtml(true, "Connected! Returning to AuraSync..."));
+
+                    JSONObject payload = new JSONObject();
+                    payload.put("provider", prov);
+                    payload.put("code", codeParam);
+                    payload.put("codeVerifier", codeVerifier);
+                    payload.put("redirectUri", redirectUri);
+                    payload.put("state", expectedState);
+                    if (customClientId != null && !customClientId.isEmpty()) {
+                        payload.put("clientId", customClientId);
+                    }
+
+                    pendingOAuthPayloadJson = payload.toString();
+                    closeSocketIfCurrent(thisServer);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                Intent resume = new Intent(MainActivity.this, MainActivity.class);
+                                resume.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                                startActivity(resume);
+                            } catch (Exception ignored) {}
+                            deliverPendingOAuthCallback();
+                        }
+                    });
+                }
+            } else {
+                writeHttpHtml(client, 200, buildOAuthResultHtml(true, "Waiting for authorization..."));
+            }
+        } catch (Exception ignored) {
+            // Speculative browser preconnect timeout / reset — keep listener alive
+        } finally {
+            try { client.close(); } catch (Exception ignored) {}
         }
     }
 

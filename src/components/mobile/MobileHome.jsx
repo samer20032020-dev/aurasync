@@ -29,7 +29,7 @@ function formatTotalSize(files) {
 }
 
 export default function MobileHome({
-  version = '1.0.71',
+  version = '1.0.72',
   theme = 'dark',
   isDark: isDarkProp,
   liteMode: liteModeProp,
