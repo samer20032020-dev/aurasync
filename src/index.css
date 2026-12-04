@@ -825,3 +825,356 @@
     color: var(--accent);
   }
 }
+
+/* ============================================================
+   AuraSync Mobile — Soft-Luxury Mobile Design System
+   60fps weak-phone safe: zero blur filters, zero glow spreads,
+   GPU-only transform/opacity transitions, logical RTL spacing.
+   ============================================================ */
+
+@layer base {
+  :root,
+  .mobile-theme-dark {
+    --m-bg-canvas: #080B12;
+    --m-bg-surface: #0F1420;
+    --m-bg-surface-2: #161D2E;
+    --m-bg-interactive: #1D263B;
+    --m-bg-chrome: rgba(11, 15, 26, 0.96);
+    --m-scrim: rgba(2, 6, 23, 0.68);
+    --m-border-subtle: rgba(255, 255, 255, 0.08);
+    --m-border-strong: rgba(255, 255, 255, 0.16);
+    --m-text-primary: #F3F6FC;
+    --m-text-secondary: #A6B4C8;
+    --m-text-muted: #8494AC;
+    --m-accent: #4F86F7;
+    --m-accent-hover: #6998FA;
+    --m-accent-grad: linear-gradient(135deg, #3B71E8 0%, #5B6AF5 100%);
+    --m-accent-soft: rgba(79, 134, 247, 0.14);
+    --m-accent-border: rgba(79, 134, 247, 0.34);
+    --m-success: #34D399;
+    --m-success-soft: rgba(52, 211, 153, 0.13);
+    --m-success-border: rgba(52, 211, 153, 0.32);
+    --m-warning: #FBBF24;
+    --m-warning-soft: rgba(251, 191, 36, 0.13);
+    --m-warning-border: rgba(251, 191, 36, 0.32);
+    --m-danger: #F87171;
+    --m-danger-soft: rgba(248, 113, 113, 0.13);
+    --m-danger-border: rgba(248, 113, 113, 0.32);
+    --m-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.18);
+    --m-shadow-cta: 0 4px 12px rgba(37, 99, 235, 0.24);
+    --m-shadow-sheet: 0 -6px 24px rgba(0, 0, 0, 0.28);
+    --m-r-sheet: 24px;
+    --m-r-card: 18px;
+    --m-r-control: 14px;
+    --m-r-chip: 12px;
+    --m-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .mobile-theme-light {
+    --m-bg-canvas: #F4F6FA;
+    --m-bg-surface: #FFFFFF;
+    --m-bg-surface-2: #EEF2F7;
+    --m-bg-interactive: #E5EAF2;
+    --m-bg-chrome: rgba(255, 255, 255, 0.96);
+    --m-scrim: rgba(15, 23, 42, 0.48);
+    --m-border-subtle: rgba(15, 23, 42, 0.08);
+    --m-border-strong: rgba(15, 23, 42, 0.16);
+    --m-text-primary: #0F172A;
+    --m-text-secondary: #475569;
+    --m-text-muted: #64748B;
+    --m-accent: #2563EB;
+    --m-accent-hover: #1D4ED8;
+    --m-accent-grad: linear-gradient(135deg, #2563EB 0%, #4F46E5 100%);
+    --m-accent-soft: rgba(37, 99, 235, 0.10);
+    --m-accent-border: rgba(37, 99, 235, 0.28);
+    --m-success: #047857;
+    --m-success-soft: rgba(4, 120, 87, 0.10);
+    --m-success-border: rgba(4, 120, 87, 0.28);
+    --m-warning: #B45309;
+    --m-warning-soft: rgba(180, 83, 9, 0.10);
+    --m-warning-border: rgba(180, 83, 9, 0.28);
+    --m-danger: #DC2626;
+    --m-danger-soft: rgba(220, 38, 38, 0.09);
+    --m-danger-border: rgba(220, 38, 38, 0.26);
+    --m-shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05);
+    --m-shadow-cta: 0 4px 12px rgba(37, 99, 235, 0.20);
+    --m-shadow-sheet: 0 -6px 24px rgba(15, 23, 42, 0.12);
+  }
+}
+
+@layer components {
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .m-shell {
+    font-family: 'Plus Jakarta Sans', 'Cairo', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    color: var(--m-text-primary);
+    background: var(--m-bg-canvas);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeSpeed;
+  }
+
+  .m-tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .m-card {
+    background: var(--m-bg-surface);
+    border: 1px solid var(--m-border-subtle);
+    border-radius: var(--m-r-card);
+    box-shadow: var(--m-shadow-card);
+    contain: layout style;
+  }
+
+  .m-card-hero {
+    background: var(--m-bg-surface);
+    border: 1px solid var(--m-accent-border);
+    border-radius: var(--m-r-sheet);
+    box-shadow: var(--m-shadow-card);
+    contain: layout style;
+  }
+
+  .m-press {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: transform 140ms var(--m-ease), opacity 140ms ease, background-color 140ms ease, border-color 140ms ease;
+    user-select: none;
+  }
+  .m-press:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  .m-press:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--m-accent-soft);
+  }
+
+  .m-touch-target {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .m-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 10px 16px;
+    border-radius: var(--m-r-control);
+    font-size: 13.5px;
+    font-weight: 700;
+    line-height: 1.2;
+    border: 1px solid transparent;
+    cursor: pointer;
+    box-sizing: border-box;
+  }
+  .m-btn:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+
+  .m-btn-primary {
+    background: var(--m-accent-grad);
+    color: #ffffff;
+    box-shadow: var(--m-shadow-cta);
+  }
+
+  .m-btn-secondary {
+    background: var(--m-bg-surface-2);
+    border-color: var(--m-border-subtle);
+    color: var(--m-text-primary);
+  }
+
+  .m-btn-danger {
+    background: var(--m-danger-soft);
+    border-color: var(--m-danger-border);
+    color: var(--m-danger);
+  }
+
+  .m-input {
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 14px;
+    border-radius: var(--m-r-control);
+    background: var(--m-bg-surface-2);
+    border: 1px solid var(--m-border-subtle);
+    color: var(--m-text-primary);
+    font-size: 13.5px;
+    line-height: 1.4;
+    outline: none;
+    box-sizing: border-box;
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+  }
+  .m-input::placeholder {
+    color: var(--m-text-muted);
+  }
+  .m-input:focus {
+    border-color: var(--m-accent);
+    box-shadow: 0 0 0 3px var(--m-accent-soft);
+  }
+
+  .m-toggle {
+    position: relative;
+    width: 48px;
+    height: 28px;
+    padding: 3px;
+    border-radius: 999px;
+    background: var(--m-bg-interactive);
+    border: 1px solid var(--m-border-strong);
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    box-sizing: border-box;
+    transition: background-color 150ms ease, border-color 150ms ease;
+    outline: none;
+  }
+  .m-toggle::after {
+    content: '';
+    position: absolute;
+    inset: -8px -4px;
+  }
+  .m-toggle:focus-visible {
+    box-shadow: 0 0 0 3px var(--m-accent-soft);
+  }
+  .m-toggle.is-on {
+    background: var(--m-accent);
+    border-color: transparent;
+  }
+  .m-toggle-knob {
+    width: 20px;
+    height: 20px;
+    border-radius: 999px;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+    transform: translateX(0);
+    transition: transform 160ms var(--m-ease);
+    will-change: transform;
+    pointer-events: none;
+  }
+  .m-toggle.is-on .m-toggle-knob {
+    transform: translateX(20px);
+  }
+  [dir="rtl"] .m-toggle.is-on .m-toggle-knob {
+    transform: translateX(-20px);
+  }
+
+  .m-sheet-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    background: var(--m-scrim);
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    animation: mFadeIn 150ms ease-out both;
+  }
+  .m-sheet-panel {
+    width: 100%;
+    max-height: min(86dvh, 660px);
+    background: var(--m-bg-surface);
+    border: 1px solid var(--m-border-subtle);
+    border-bottom: none;
+    border-top-left-radius: var(--m-r-sheet);
+    border-top-right-radius: var(--m-r-sheet);
+    box-shadow: var(--m-shadow-sheet);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-sizing: border-box;
+    animation: mSlideUpSheet 200ms var(--m-ease) both;
+  }
+
+  .m-fade-in {
+    animation: mFadeIn 160ms var(--m-ease) both;
+  }
+
+  .m-spin {
+    animation: mSpin 0.9s linear infinite;
+  }
+
+  .m-pin-shake {
+    animation: mPinShake 0.36s ease;
+  }
+
+  .m-skeleton {
+    background: linear-gradient(
+      90deg,
+      var(--m-bg-surface-2) 25%,
+      var(--m-bg-interactive) 50%,
+      var(--m-bg-surface-2) 75%
+    );
+    background-size: 200% 100%;
+    animation: mShimmer 1.4s infinite linear;
+    border-radius: 12px;
+  }
+
+  html.perf-lite .m-skeleton {
+    animation: none !important;
+    background: var(--m-bg-surface-2);
+  }
+  html.perf-lite .m-sheet-scrim,
+  html.perf-lite .m-sheet-panel,
+  html.perf-lite .m-fade-in {
+    animation: none !important;
+  }
+}
+
+@keyframes mSlideUpSheet {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes mFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes mShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes mSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes mPinShake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  20%, 60% {
+    transform: translateX(-7px);
+  }
+  40%, 80% {
+    transform: translateX(7px);
+  }
+}

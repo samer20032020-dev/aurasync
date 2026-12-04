@@ -48,18 +48,40 @@ export default function App() {
       window.location.search.includes('installer') ||
       window.location.search.includes('setup'));
 
-  if (isInstaller) {
-    return <Suspense fallback={<div className="p-8 text-center">Loading…</div>}><CloudInstaller /></Suspense>;
-  }
-
   const [isMobileMode, setIsMobileMode] = useState(detectInitialMobileMode);
   const [mobileLang, setMobileLang] = useState(() => {
     try {
-      return JSON.parse(localStorage.getItem('aurasync_mobile_settings') || '{}').language || 'ar';
-    } catch (_) {
-      return 'ar';
+      const saved = JSON.parse(localStorage.getItem('aurasync_mobile_settings') || '{}');
+      if (saved.language === 'en' || saved.language === 'ar') return saved.language;
+    } catch (_) {}
+    if (typeof document !== 'undefined') {
+      const docLang = document.documentElement.getAttribute('lang');
+      if (docLang === 'en' || docLang === 'ar') return docLang;
     }
+    if (typeof navigator !== 'undefined' && /^en\b/i.test(navigator.language || '')) {
+      return 'en';
+    }
+    return 'ar';
   });
+
+  useEffect(() => {
+    if (!isMobileMode || !window.electronAPI?.getSettings) return;
+    let hasSavedMobileLang = false;
+    try {
+      const saved = JSON.parse(localStorage.getItem('aurasync_mobile_settings') || '{}');
+      hasSavedMobileLang = saved.language === 'en' || saved.language === 'ar';
+    } catch (_) {}
+    if (hasSavedMobileLang) return;
+    window.electronAPI.getSettings().then((s) => {
+      if (s && (s.language === 'en' || s.language === 'ar')) {
+        setMobileLang(s.language);
+      }
+    }).catch(() => {});
+  }, [isMobileMode]);
+
+  if (isInstaller) {
+    return <Suspense fallback={<div className="p-8 text-center">Loading…</div>}><CloudInstaller /></Suspense>;
+  }
 
   if (isMobileMode) {
     return (
@@ -72,9 +94,9 @@ export default function App() {
           }
         }}
       >
-        <Suspense fallback={<div style={{ minHeight: '100vh', background: '#060810', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13 }}>AuraSync…</div>}>
+        <Suspense fallback={<div style={{ minHeight: '100dvh', background: 'var(--m-bg-canvas, #080B12)', color: 'var(--m-text-primary, #F3F6FC)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13 }}>AuraSync…</div>}>
           <MobileApp
-            version="1.0.67"
+            version="1.0.68"
             onSwitchToDesktop={window.electronAPI ? () => {
               setIsMobileMode(false);
               try { localStorage.setItem('aurasync_mobile_mode', 'false'); } catch (_) {}
@@ -85,7 +107,14 @@ export default function App() {
     );
   }
 
-  return <DesktopAppShell onEnterMobileMode={() => {
+  return <DesktopAppShell onEnterMobileMode={(desktopLang) => {
+    if (desktopLang === 'en' || desktopLang === 'ar') {
+      setMobileLang(desktopLang);
+      try {
+        const saved = JSON.parse(localStorage.getItem('aurasync_mobile_settings') || '{}');
+        localStorage.setItem('aurasync_mobile_settings', JSON.stringify({ ...saved, language: desktopLang }));
+      } catch (_) {}
+    }
     setIsMobileMode(true);
     try { localStorage.setItem('aurasync_mobile_mode', 'true'); } catch (_) {}
   }} />;
@@ -983,7 +1012,7 @@ function DesktopAppShell({ onEnterMobileMode }) {
                 onOpenSearch={() => setSearchOpen(true)}
                 updateInfo={updateInfo}
                 onOpenUpdate={() => setShowUpdateModal(true)}
-                onToggleMobileMode={onEnterMobileMode}
+                onToggleMobileMode={() => onEnterMobileMode(settings.language)}
               />
 
           <main

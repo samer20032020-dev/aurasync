@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en" class="dark" style="background: transparent; margin: 0; padding: 0; height: 100%; width: 100%; touch-action: manipulation;">
+<html lang="ar" dir="rtl" class="dark" style="background: transparent; margin: 0; padding: 0; height: 100%; width: 100%; touch-action: manipulation;">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <meta name="theme-color" content="#060810" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#080B12" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -23,20 +23,36 @@
         padding: 0;
         touch-action: manipulation;
         -webkit-touch-callout: none;
+        font-family: 'Plus Jakarta Sans', 'Cairo', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       }
-      button, a, [role="button"], input, select, textarea {
+      button, a, [role="button"], select {
         touch-action: manipulation;
         -webkit-tap-highlight-color: transparent;
         cursor: pointer;
       }
+      input, textarea {
+        touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
+        cursor: text;
+      }
+      button:disabled, [aria-disabled="true"] {
+        cursor: not-allowed;
+      }
+      code, pre, .font-mono {
+        font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
     </style>
   </head>
-  <body class="antialiased selection:bg-cyan-500 selection:text-white" style="background: transparent; margin: 0; padding: 0; height: 100%; width: 100%; overflow: hidden; touch-action: manipulation;">
+  <body class="antialiased selection:bg-blue-500 selection:text-white" style="background: transparent; margin: 0; padding: 0; height: 100%; width: 100%; overflow: hidden; touch-action: manipulation;">
     <div id="root" style="background: transparent; height: 100%; width: 100%; overflow: hidden;">
-      <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; width: 100%; background: #090a0f; color: #fff; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
-        <div style="width: 48px; height: 48px; border-radius: 12px; background: linear-gradient(135deg, #3b82f6, #6366f1); display: flex; align-items: center; justify-content: center; font-size: 24px; box-shadow: 0 8px 24px rgba(59, 130, 246, 0.4); margin-bottom: 16px;">☁️</div>
-        <div style="font-size: 19px; font-weight: 800; letter-spacing: -0.5px; background: linear-gradient(90deg, #60a5fa, #a5b4fc); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">AuraSync</div>
-        <div style="font-size: 12px; color: #64748b; margin-top: 6px; font-weight: 500;">جاري التحميل...</div>
+      <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; width: 100%; background: #080B12; color: #F3F6FC; font-family: 'Plus Jakarta Sans', 'Cairo', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; padding: env(safe-area-inset-top, 0px) 20px env(safe-area-inset-bottom, 0px); box-sizing: border-box;">
+        <div style="width: 52px; height: 52px; border-radius: 16px; background: linear-gradient(135deg, #3B71E8, #5B6AF5); display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 14px rgba(59, 113, 232, 0.28); margin-bottom: 14px;">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" />
+          </svg>
+        </div>
+        <div style="font-size: 20px; font-weight: 800; letter-spacing: -0.02em; color: #F3F6FC;">AuraSync</div>
+        <div style="font-size: 12px; color: #8494AC; margin-top: 6px; font-weight: 600;">Loading… · جاري التحميل…</div>
       </div>
     </div>
     <script type="module" src="/src/main.jsx"></script>

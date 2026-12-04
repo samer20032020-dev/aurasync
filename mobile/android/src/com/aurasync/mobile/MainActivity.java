@@ -1,6 +1,9 @@
 package com.aurasync.mobile;
 
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.DialogInterface;
@@ -8,16 +11,19 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.Environment;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import java.util.concurrent.Executor;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -31,14 +37,13 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayInputStream;
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -52,7 +57,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import javax.net.ssl.HttpsURLConnection;
@@ -60,12 +67,13 @@ import javax.net.ssl.HttpsURLConnection;
 public class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQUEST_CODE = 1001;
     private static final int PERMISSION_REQUEST_CODE = 1002;
+    private static final String NOTIFICATION_CHANNEL_ID = "aurasync_transfers";
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
-    private String pendingSharedFilesJson = "[]";
-    private String pendingOAuthPayloadJson = null;
-    private boolean pageLoaded = false;
+    private volatile String pendingSharedFilesJson = "[]";
+    private volatile String pendingOAuthPayloadJson = null;
+    private volatile boolean pageLoaded = false;
     private volatile ServerSocket oauthServerSocket = null;
     private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
 
@@ -73,18 +81,14 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        // Configure edge-to-edge dark display
-        configureWindowStyle();
+        configureWindowStyle(true);
 
-        // Initialize WebView
         webView = new WebView(this);
         setupWebView();
         setContentView(webView);
 
-        // Handle incoming share intent (e.g. 900 files from Gallery)
         handleIncomingIntent(getIntent());
 
-        // Load modern AuraSync mobile application
         webView.loadUrl("https://aurasync.local/index.html");
     }
 
@@ -95,15 +99,70 @@ public class MainActivity extends Activity {
         handleIncomingIntent(intent);
     }
 
-    private void configureWindowStyle() {
-        Window window = getWindow();
-        if (window != null) {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-                window.setStatusBarColor(Color.parseColor("#090a0f"));
-                window.setNavigationBarColor(Color.parseColor("#090a0f"));
+    @Override
+    protected void onPause() {
+        if (webView != null) {
+            webView.onPause();
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) {
+            webView.onResume();
+            if (pageLoaded) {
+                webView.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        webView.evaluateJavascript(
+                            "if (window.onAuraSyncAppResumed) window.onAuraSyncAppResumed();" +
+                            "if (window.onAuraSyncBrowserReturned) window.onAuraSyncBrowserReturned();",
+                            null
+                        );
+                    }
+                });
             }
+        }
+    }
+
+    private void configureWindowStyle(boolean isDark) {
+        Window window = getWindow();
+        if (window == null) return;
+        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            int barColor = Color.parseColor(isDark ? "#080b14" : "#f7f8fb");
+            window.setStatusBarColor(barColor);
+            window.setNavigationBarColor(barColor);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(isDark ? 0 : mask, mask);
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            View decor = window.getDecorView();
+            if (decor != null) {
+                int flags = decor.getSystemUiVisibility();
+                if (isDark) {
+                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    }
+                } else {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    }
+                }
+                decor.setSystemUiVisibility(flags);
+            }
+        }
+        if (webView != null) {
+            webView.setBackgroundColor(Color.parseColor(isDark ? "#080b14" : "#f7f8fb"));
         }
     }
 
@@ -130,35 +189,37 @@ public class MainActivity extends Activity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
 
-        webView.setBackgroundColor(Color.parseColor("#060810"));
+        webView.setBackgroundColor(Color.parseColor("#080b14"));
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         webView.setVerticalScrollBarEnabled(false);
         webView.setHorizontalScrollBarEnabled(false);
 
-        // Register Native JavaScript Bridge
         webView.addJavascriptInterface(new AuraSyncAndroidBridge(), "AuraSyncAndroid");
 
-        // Handle local asset serving & deep links
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                if (request != null && "OPTIONS".equalsIgnoreCase(request.getMethod())) {
+                if (request == null || request.getUrl() == null) return null;
+                Uri url = request.getUrl();
+                if (!isLocalAppAssetUri(url)) return null;
+
+                if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
                     Map<String, String> headers = new HashMap<>();
-                    headers.put("Access-Control-Allow-Origin", "*");
-                    headers.put("Access-Control-Allow-Methods", "GET, POST, OPTIONS, HEAD");
+                    headers.put("Access-Control-Allow-Origin", "https://aurasync.local");
+                    headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
                     headers.put("Access-Control-Allow-Headers", "*");
                     return new WebResourceResponse("text/plain", "utf-8", 200, "OK", headers, new ByteArrayInputStream(new byte[0]));
                 }
-                if (request != null && request.getUrl() != null) {
-                    return handleAssetRequest(request.getUrl());
-                }
-                return null;
+                return handleAssetRequest(url);
             }
 
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
                 if (url != null) {
-                    return handleAssetRequest(Uri.parse(url));
+                    Uri parsed = Uri.parse(url);
+                    if (isLocalAppAssetUri(parsed)) {
+                        return handleAssetRequest(parsed);
+                    }
                 }
                 return null;
             }
@@ -176,22 +237,24 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                Uri uri = request.getUrl();
-                if (uri != null) {
-                    String scheme = uri.getScheme();
-                    if ("aurasync".equalsIgnoreCase(scheme)) {
-                        handleDeepLinkUri(uri);
-                        return true;
-                    }
-                    if ("mailto".equalsIgnoreCase(scheme) || "tel".equalsIgnoreCase(scheme)) {
-                        try {
-                            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-                            startActivity(intent);
-                            return true;
-                        } catch (Exception ignored) {}
-                    }
+                Uri uri = request != null ? request.getUrl() : null;
+                if (uri == null) return false;
+                String scheme = uri.getScheme();
+                if ("aurasync".equalsIgnoreCase(scheme)) {
+                    handleDeepLinkUri(uri);
+                    return true;
                 }
-                return false;
+                if (isLocalAppAssetUri(uri)) {
+                    return false;
+                }
+                if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme) || "mailto".equalsIgnoreCase(scheme) || "tel".equalsIgnoreCase(scheme)) {
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                        startActivity(intent);
+                    } catch (Exception ignored) {}
+                    return true;
+                }
+                return true;
             }
 
             @Override
@@ -203,7 +266,6 @@ public class MainActivity extends Activity {
             }
         });
 
-        // Handle file picker & camera/gallery intents
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onConsoleMessage(android.webkit.ConsoleMessage consoleMessage) {
@@ -224,7 +286,7 @@ public class MainActivity extends Activity {
                 intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
 
                 try {
-                    startActivityForResult(Intent.createChooser(intent, "Select Files to Upload"), FILE_CHOOSER_REQUEST_CODE);
+                    startActivityForResult(Intent.createChooser(intent, "Select Files"), FILE_CHOOSER_REQUEST_CODE);
                     return true;
                 } catch (Exception e) {
                     filePathCallback = null;
@@ -234,19 +296,24 @@ public class MainActivity extends Activity {
         });
     }
 
-    private WebResourceResponse handleAssetRequest(Uri uri) {
-        if (uri == null) return null;
+    private static boolean isLocalAppAssetUri(Uri uri) {
+        if (uri == null) return false;
+        String scheme = uri.getScheme();
         String host = uri.getHost();
-        if (host != null && !host.contains("aurasync") && !host.contains("androidplatform.net") && !host.contains("localhost")) {
-            return null;
-        }
+        if (scheme == null || host == null) return false;
+        if (!"https".equalsIgnoreCase(scheme)) return false;
+        String lowerHost = host.toLowerCase(Locale.US);
+        return "aurasync.local".equals(lowerHost) || "appassets.androidplatform.net".equals(lowerHost);
+    }
+
+    private WebResourceResponse handleAssetRequest(Uri uri) {
+        if (!isLocalAppAssetUri(uri)) return null;
 
         String rawPath = uri.getPath();
         if (rawPath == null || rawPath.isEmpty() || "/".equals(rawPath)) {
             rawPath = "/index.html";
         }
 
-        // Clean query/hash parameters
         int qIdx = rawPath.indexOf('?');
         if (qIdx != -1) rawPath = rawPath.substring(0, qIdx);
         int hIdx = rawPath.indexOf('#');
@@ -259,9 +326,9 @@ public class MainActivity extends Activity {
         while (rawPath.startsWith("/")) {
             rawPath = rawPath.substring(1);
         }
+        if (rawPath.contains("..")) return null;
         final String path = rawPath.isEmpty() ? "index.html" : rawPath;
 
-        // Try candidate paths in assets (handling Unix / and Windows \ seamlessly)
         String[] candidates = new String[]{
             "www/" + path,
             path,
@@ -288,8 +355,8 @@ public class MainActivity extends Activity {
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 Map<String, String> headers = new HashMap<>();
-                headers.put("Access-Control-Allow-Origin", "*");
-                headers.put("Access-Control-Allow-Methods", "GET, POST, OPTIONS, HEAD");
+                headers.put("Access-Control-Allow-Origin", "https://aurasync.local");
+                headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
                 headers.put("Access-Control-Allow-Headers", "*");
                 headers.put("Cache-Control", "no-cache, no-store, must-revalidate");
                 headers.put("Content-Type", mime + (encoding != null ? "; charset=" + encoding : ""));
@@ -297,17 +364,18 @@ public class MainActivity extends Activity {
             }
             return new WebResourceResponse(mime, encoding, is);
         } catch (Exception e) {
+            try { is.close(); } catch (Exception ignored) {}
             android.util.Log.e("AuraSyncWeb", "Error creating WebResourceResponse for " + path, e);
             return null;
         }
     }
 
     private String getMimeType(String path) {
-        String lower = path.toLowerCase();
+        String lower = path.toLowerCase(Locale.US);
         if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html";
         if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "text/javascript";
         if (lower.endsWith(".css")) return "text/css";
-        if (lower.endsWith(".json")) return "application/json";
+        if (lower.endsWith(".json") || lower.endsWith(".webmanifest")) return "application/json";
         if (lower.endsWith(".png")) return "image/png";
         if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
         if (lower.endsWith(".svg")) return "image/svg+xml";
@@ -322,20 +390,20 @@ public class MainActivity extends Activity {
     }
 
     private String getEncoding(String path) {
-        String lower = path.toLowerCase();
+        String lower = path.toLowerCase(Locale.US);
         if (lower.endsWith(".html") || lower.endsWith(".htm") ||
             lower.endsWith(".js") || lower.endsWith(".mjs") ||
             lower.endsWith(".css") || lower.endsWith(".json") ||
-            lower.endsWith(".txt") || lower.endsWith(".svg")) {
+            lower.endsWith(".webmanifest") || lower.endsWith(".txt") ||
+            lower.endsWith(".svg")) {
             return "utf-8";
         }
-        return null; // binary files must have null encoding
+        return null;
     }
 
-    // Handles incoming Share Intents and OAuth aurasync:// deep links
-    private void handleIncomingIntent(Intent intent) {
+    private void handleIncomingIntent(final Intent intent) {
         if (intent == null) return;
-        String action = intent.getAction();
+        final String action = intent.getAction();
         if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
             Uri dataUri = intent.getData();
             if ("aurasync".equalsIgnoreCase(dataUri.getScheme())) {
@@ -344,16 +412,44 @@ public class MainActivity extends Activity {
             }
         }
         if (Intent.ACTION_SEND.equals(action)) {
-            Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            final Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            final String sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
+            final String sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
             if (uri != null) {
-                List<Uri> list = new ArrayList<>();
+                final List<Uri> list = new ArrayList<>();
                 list.add(uri);
-                parseAndStageUris(list);
+                ioExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        parseAndStageUris(list);
+                    }
+                });
+            } else if (sharedText != null && !sharedText.trim().isEmpty()) {
+                ioExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        stageSharedTextItem(sharedText, sharedSubject);
+                    }
+                });
             }
         } else if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
             ArrayList<Uri> uris = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if ((uris == null || uris.isEmpty()) && intent.getClipData() != null) {
+                ClipData clip = intent.getClipData();
+                uris = new ArrayList<>();
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri cu = clip.getItemAt(i).getUri();
+                    if (cu != null) uris.add(cu);
+                }
+            }
             if (uris != null && !uris.isEmpty()) {
-                parseAndStageUris(uris);
+                final List<Uri> finalUris = uris;
+                ioExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        parseAndStageUris(finalUris);
+                    }
+                });
             }
         }
     }
@@ -392,6 +488,35 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void stageSharedTextItem(String text, String subject) {
+        try {
+            String safeTitle = (subject != null && !subject.trim().isEmpty())
+                ? subject.trim().replaceAll("[\\\\/:*?\"<>|]", "_").substring(0, Math.min(48, subject.trim().length()))
+                : ("shared-note-" + System.currentTimeMillis());
+            if (!safeTitle.toLowerCase(Locale.US).endsWith(".txt")) {
+                safeTitle = safeTitle + ".txt";
+            }
+            byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+            double sizeMB = Math.max(0.1, Math.round(((double) bytes.length / (1024.0 * 1024.0)) * 10.0) / 10.0);
+
+            JSONObject obj = new JSONObject();
+            obj.put("id", "android_text_" + System.currentTimeMillis());
+            obj.put("name", safeTitle);
+            obj.put("type", "doc");
+            obj.put("sizeMB", sizeMB);
+            obj.put("text", text);
+            obj.put("selected", true);
+            obj.put("status", "ready");
+
+            JSONArray arr = new JSONArray();
+            arr.put(obj);
+            pendingSharedFilesJson = arr.toString();
+            if (pageLoaded) {
+                deliverPendingSharedFiles();
+            }
+        } catch (Exception ignored) {}
+    }
+
     private void parseAndStageUris(List<Uri> uris) {
         try {
             JSONArray arr = new JSONArray();
@@ -402,36 +527,41 @@ public class MainActivity extends Activity {
                 Uri u = uris.get(i);
                 if (u == null) continue;
 
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                        cr.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    }
+                } catch (Exception ignored) {}
+
                 String name = "file_" + (i + 1);
                 long sizeBytes = 0;
 
-                try {
-                    Cursor c = cr.query(u, null, null, null, null);
+                try (Cursor c = cr.query(u, null, null, null, null)) {
                     if (c != null) {
                         int nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
                         int sizeIdx = c.getColumnIndex(OpenableColumns.SIZE);
                         if (c.moveToFirst()) {
-                            if (nameIdx >= 0) name = c.getString(nameIdx);
+                            if (nameIdx >= 0 && c.getString(nameIdx) != null) name = c.getString(nameIdx);
                             if (sizeIdx >= 0) sizeBytes = c.getLong(sizeIdx);
                         }
-                        c.close();
                     }
                 } catch (Exception ignored) {}
 
                 String mime = cr.getType(u);
                 if (mime == null) mime = "application/octet-stream";
 
-                String type = "file";
+                String type = "doc";
                 if (mime.startsWith("image/")) type = "image";
                 else if (mime.startsWith("video/")) type = "video";
                 else if (mime.startsWith("audio/")) type = "audio";
 
-                double sizeMB = sizeBytes > 0 ? (double) sizeBytes / (1024.0 * 1024.0) : 2.5;
+                double sizeMB = sizeBytes > 0 ? (double) sizeBytes / (1024.0 * 1024.0) : 0.1;
 
                 JSONObject obj = new JSONObject();
                 obj.put("id", "android_share_" + System.currentTimeMillis() + "_" + i);
                 obj.put("name", name);
                 obj.put("type", type);
+                obj.put("mimeType", mime);
                 obj.put("sizeMB", Math.round(sizeMB * 10.0) / 10.0);
                 obj.put("uri", u.toString());
                 obj.put("selected", true);
@@ -445,15 +575,17 @@ public class MainActivity extends Activity {
                 deliverPendingSharedFiles();
             }
         } catch (Exception e) {
-            e.printStackTrace();
+            android.util.Log.e("AuraSyncShare", "Failed parsing shared URIs", e);
         }
     }
 
     private void deliverPendingSharedFiles() {
-        if (pendingSharedFilesJson != null && !pendingSharedFilesJson.equals("[]")) {
+        final String snapshot = pendingSharedFilesJson;
+        if (snapshot != null && !snapshot.equals("[]") && webView != null) {
+            pendingSharedFilesJson = "[]";
             final String js = "if (window.AuraSyncMobileReceiveShared) { " +
-                    "window.AuraSyncMobileReceiveShared(" + pendingSharedFilesJson + "); " +
-                    "} else { window.__aurasync_pending_shares = " + pendingSharedFilesJson + "; }";
+                    "window.AuraSyncMobileReceiveShared(" + snapshot + "); " +
+                    "} else { window.__aurasync_pending_shares = " + snapshot + "; window.__aurasync_share_intent = " + snapshot + "; }";
 
             webView.post(new Runnable() {
                 @Override
@@ -461,7 +593,6 @@ public class MainActivity extends Activity {
                     webView.evaluateJavascript(js, null);
                 }
             });
-            pendingSharedFilesJson = "[]";
         }
     }
 
@@ -488,6 +619,57 @@ public class MainActivity extends Activity {
         } else {
             super.onActivityResult(requestCode, resultCode, data);
         }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == PERMISSION_REQUEST_CODE && webView != null) {
+            final String statusJson = buildPermissionsStatusJson();
+            final String js = "if (window.onAuraSyncPermissionsResult) { window.onAuraSyncPermissionsResult(" + statusJson + "); }";
+            webView.post(new Runnable() {
+                @Override
+                public void run() {
+                    webView.evaluateJavascript(js, null);
+                }
+            });
+        }
+    }
+
+    private String buildPermissionsStatusJson() {
+        JSONObject obj = new JSONObject();
+        try {
+            boolean photos = true;
+            boolean videos = true;
+            boolean audio = true;
+            boolean notifications = true;
+            boolean allFiles = true;
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                photos = checkSelfPermission("android.permission.READ_MEDIA_IMAGES") == PackageManager.PERMISSION_GRANTED;
+                videos = checkSelfPermission("android.permission.READ_MEDIA_VIDEO") == PackageManager.PERMISSION_GRANTED;
+                audio = checkSelfPermission("android.permission.READ_MEDIA_AUDIO") == PackageManager.PERMISSION_GRANTED;
+                notifications = checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED;
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                boolean readExt = checkSelfPermission("android.permission.READ_EXTERNAL_STORAGE") == PackageManager.PERMISSION_GRANTED;
+                photos = readExt;
+                videos = readExt;
+                audio = readExt;
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                allFiles = Environment.isExternalStorageManager();
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                allFiles = checkSelfPermission("android.permission.READ_EXTERNAL_STORAGE") == PackageManager.PERMISSION_GRANTED;
+            }
+
+            obj.put("photos", photos);
+            obj.put("videos", videos);
+            obj.put("audio", audio);
+            obj.put("allFiles", allFiles);
+            obj.put("notifications", notifications);
+        } catch (Exception ignored) {}
+        return obj.toString();
     }
 
     @Override
@@ -522,6 +704,21 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void setSystemBarTheme(final boolean isDark) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    configureWindowStyle(isDark);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String checkPermissionsStatus() {
+            return buildPermissionsStatusJson();
+        }
+
+        @JavascriptInterface
         public void requestStoragePermissions() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 List<String> perms = new ArrayList<>();
@@ -532,10 +729,56 @@ public class MainActivity extends Activity {
                     perms.add("android.permission.POST_NOTIFICATIONS");
                 } else {
                     perms.add("android.permission.READ_EXTERNAL_STORAGE");
-                    perms.add("android.permission.WRITE_EXTERNAL_STORAGE");
+                    if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+                        perms.add("android.permission.WRITE_EXTERNAL_STORAGE");
+                    }
                 }
                 requestPermissions(perms.toArray(new String[0]), PERMISSION_REQUEST_CODE);
             }
+        }
+
+        @JavascriptInterface
+        public void requestAllFilesPermission() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+                try {
+                    Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                    intent.setData(Uri.fromParts("package", getPackageName(), null));
+                    startActivity(intent);
+                } catch (Exception ignored) {}
+            }
+        }
+
+        @JavascriptInterface
+        public void showLocalNotification(final String title, final String body) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                        return;
+                    }
+                }
+                NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (nm == null) return;
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    NotificationChannel ch = new NotificationChannel(
+                        NOTIFICATION_CHANNEL_ID,
+                        "AuraSync Transfers",
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    );
+                    nm.createNotificationChannel(ch);
+                }
+
+                Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new Notification.Builder(MainActivity.this, NOTIFICATION_CHANNEL_ID)
+                    : new Notification.Builder(MainActivity.this);
+
+                builder.setSmallIcon(android.R.drawable.stat_sys_upload_done)
+                    .setContentTitle(title != null && !title.isEmpty() ? title : "AuraSync")
+                    .setContentText(body != null ? body : "")
+                    .setAutoCancel(true);
+
+                nm.notify((int) (System.currentTimeMillis() & 0x7fffffff), builder.build());
+            } catch (Exception ignored) {}
         }
 
         @JavascriptInterface
@@ -577,7 +820,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void openAppSettings() {
             try {
-                Intent intent = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
                 intent.setData(Uri.fromParts("package", getPackageName(), null));
                 startActivity(intent);
             } catch (Exception ignored) {}
@@ -590,7 +833,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void startRealOAuthWithClient(final String provider, final String customClientId) {
-            final String prov = provider == null ? "google" : provider.trim().toLowerCase();
+            final String prov = provider == null ? "google" : provider.trim().toLowerCase(Locale.US);
             ioExecutor.execute(new Runnable() {
                 @Override
                 public void run() {
@@ -599,13 +842,19 @@ public class MainActivity extends Activity {
                         closeActiveOAuthSocket();
 
                         int preferredPort = "onedrive".equals(prov) ? 58292 : "dropbox".equals(prov) ? 58293 : 58291;
-                        try {
-                            server = new ServerSocket(preferredPort, 1, InetAddress.getByName("127.0.0.1"));
-                        } catch (Exception bindBusy) {
-                            server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+                        if ("dropbox".equals(prov)) {
+                            // Dropbox requires exact redirect URI port match (58293)
+                            server = new ServerSocket(58293, 1, InetAddress.getByName("127.0.0.1"));
+                        } else {
+                            try {
+                                server = new ServerSocket(preferredPort, 1, InetAddress.getByName("127.0.0.1"));
+                            } catch (Exception bindBusy) {
+                                server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+                            }
                         }
                         server.setSoTimeout(180000);
                         oauthServerSocket = server;
+                        final ServerSocket thisServer = server;
                         final int actualPort = server.getLocalPort();
                         final String redirectUri = "http://localhost:" + actualPort;
 
@@ -634,7 +883,7 @@ public class MainActivity extends Activity {
                         } else if ("dropbox".equals(prov)) {
                             if (customClientId == null || customClientId.isEmpty()) {
                                 sendOAuthErrorToWeb(prov, "Dropbox app key is required");
-                                closeActiveOAuthSocket();
+                                closeSocketIfCurrent(thisServer);
                                 return;
                             }
                             authUrl = "https://www.dropbox.com/oauth2/authorize?"
@@ -672,76 +921,80 @@ public class MainActivity extends Activity {
                             }
                         });
 
-                        // Wait for single loopback OAuth callback
-                        while (true) {
-                            Socket client = server.accept();
-                            BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
-                            String reqLine = reader.readLine();
-                            while (true) {
-                                String h = reader.readLine();
-                                if (h == null || h.isEmpty()) break;
-                            }
-                            if (reqLine == null || reqLine.contains("favicon.ico")) {
-                                writeHttpHtml(client, 404, "<html><body></body></html>");
-                                client.close();
-                                continue;
-                            }
-
-                            Map<String, String> params = parseQueryFromRequestLine(reqLine);
-                            String errParam = params.get("error");
-                            String codeParam = params.get("code");
-                            String stateParam = params.get("state");
-
-                            if (errParam != null && !errParam.isEmpty()) {
-                                writeHttpHtml(client, 400, buildOAuthResultHtml(false, "Sign-in cancelled or failed. Return to AuraSync."));
-                                client.close();
-                                sendOAuthErrorToWeb(prov, params.get("error_description") != null ? params.get("error_description") : errParam);
-                                break;
-                            }
-
-                            if (codeParam != null && !codeParam.isEmpty()) {
-                                if (!expectedState.equals(stateParam)) {
-                                    writeHttpHtml(client, 400, buildOAuthResultHtml(false, "Security state mismatch. Please try again."));
-                                    client.close();
-                                    sendOAuthErrorToWeb(prov, "OAuth state mismatch (CSRF)");
-                                    break;
+                        while (oauthServerSocket == thisServer && !thisServer.isClosed()) {
+                            Socket client = thisServer.accept();
+                            boolean doneWithServer = false;
+                            try {
+                                BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
+                                String reqLine = reader.readLine();
+                                while (true) {
+                                    String h = reader.readLine();
+                                    if (h == null || h.isEmpty()) break;
                                 }
-
-                                writeHttpHtml(client, 200, buildOAuthResultHtml(true, "Connected! Returning to AuraSync..."));
-                                client.close();
-
-                                JSONObject payload = new JSONObject();
-                                payload.put("provider", prov);
-                                payload.put("code", codeParam);
-                                payload.put("codeVerifier", codeVerifier);
-                                payload.put("redirectUri", redirectUri);
-                                payload.put("state", expectedState);
-                                if (customClientId != null && !customClientId.isEmpty()) {
-                                    payload.put("clientId", customClientId);
-                                }
-
-                                pendingOAuthPayloadJson = payload.toString();
-                                runOnUiThread(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        try {
-                                            Intent resume = new Intent(MainActivity.this, MainActivity.class);
-                                            resume.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                                            startActivity(resume);
-                                        } catch (Exception ignored) {}
-                                        deliverPendingOAuthCallback();
+                                if (reqLine == null || reqLine.trim().isEmpty() || reqLine.contains("favicon.ico")) {
+                                    if (reqLine != null && reqLine.contains("favicon.ico")) {
+                                        writeHttpHtml(client, 404, "<html><body></body></html>");
                                     }
-                                });
-                                break;
-                            }
+                                    continue;
+                                }
 
-                            writeHttpHtml(client, 200, buildOAuthResultHtml(true, "Waiting for authorization..."));
-                            client.close();
+                                Map<String, String> params = parseQueryFromRequestLine(reqLine);
+                                String errParam = params.get("error");
+                                String codeParam = params.get("code");
+                                String stateParam = params.get("state");
+
+                                if (errParam != null && !errParam.isEmpty()) {
+                                    writeHttpHtml(client, 400, buildOAuthResultHtml(false, "Sign-in cancelled or failed. Return to AuraSync."));
+                                    sendOAuthErrorToWeb(prov, params.get("error_description") != null ? params.get("error_description") : errParam);
+                                    doneWithServer = true;
+                                } else if (codeParam != null && !codeParam.isEmpty()) {
+                                    if (!expectedState.equals(stateParam)) {
+                                        writeHttpHtml(client, 400, buildOAuthResultHtml(false, "Security state mismatch. Please try again."));
+                                        sendOAuthErrorToWeb(prov, "OAuth state mismatch (CSRF)");
+                                        doneWithServer = true;
+                                    } else {
+                                        writeHttpHtml(client, 200, buildOAuthResultHtml(true, "Connected! Returning to AuraSync..."));
+
+                                        JSONObject payload = new JSONObject();
+                                        payload.put("provider", prov);
+                                        payload.put("code", codeParam);
+                                        payload.put("codeVerifier", codeVerifier);
+                                        payload.put("redirectUri", redirectUri);
+                                        payload.put("state", expectedState);
+                                        if (customClientId != null && !customClientId.isEmpty()) {
+                                            payload.put("clientId", customClientId);
+                                        }
+
+                                        pendingOAuthPayloadJson = payload.toString();
+                                        runOnUiThread(new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                try {
+                                                    Intent resume = new Intent(MainActivity.this, MainActivity.class);
+                                                    resume.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                                                    startActivity(resume);
+                                                } catch (Exception ignored) {}
+                                                deliverPendingOAuthCallback();
+                                            }
+                                        });
+                                        doneWithServer = true;
+                                    }
+                                } else {
+                                    writeHttpHtml(client, 200, buildOAuthResultHtml(true, "Waiting for authorization..."));
+                                }
+                            } catch (Exception clientEx) {
+                                // Ignore transient browser preconnect / broken pipe without aborting loopback listener
+                            } finally {
+                                try { client.close(); } catch (Exception ignored) {}
+                            }
+                            if (doneWithServer) break;
                         }
                     } catch (Exception ex) {
-                        sendOAuthErrorToWeb(prov, ex.getMessage());
+                        if (server == null || oauthServerSocket == server) {
+                            sendOAuthErrorToWeb(prov, ex.getMessage());
+                        }
                     } finally {
-                        closeActiveOAuthSocket();
+                        closeSocketIfCurrent(server);
                     }
                 }
             });
@@ -755,15 +1008,15 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String getStorageUsage() {
             try {
-                android.os.StatFs stat = new android.os.StatFs(android.os.Environment.getExternalStorageDirectory().getPath());
+                android.os.StatFs stat = new android.os.StatFs(Environment.getExternalStorageDirectory().getPath());
                 long totalBytes = stat.getTotalBytes();
                 long availableBytes = stat.getAvailableBytes();
                 long usedBytes = totalBytes - availableBytes;
                 JSONObject obj = new JSONObject();
-                obj.put("totalGB", String.format(java.util.Locale.US, "%.1f", (double) totalBytes / (1024 * 1024 * 1024)));
-                obj.put("usedGB", String.format(java.util.Locale.US, "%.1f", (double) usedBytes / (1024 * 1024 * 1024)));
-                obj.put("freeGB", String.format(java.util.Locale.US, "%.1f", (double) availableBytes / (1024 * 1024 * 1024)));
-                obj.put("percent", (int) ((usedBytes * 100) / totalBytes));
+                obj.put("totalGB", String.format(Locale.US, "%.1f", (double) totalBytes / (1024 * 1024 * 1024)));
+                obj.put("usedGB", String.format(Locale.US, "%.1f", (double) usedBytes / (1024 * 1024 * 1024)));
+                obj.put("freeGB", String.format(Locale.US, "%.1f", (double) availableBytes / (1024 * 1024 * 1024)));
+                obj.put("percent", (int) ((usedBytes * 100) / Math.max(1L, totalBytes)));
                 return obj.toString();
             } catch (Exception e) {
                 return "{\"totalGB\":\"128.0\",\"usedGB\":\"42.5\",\"freeGB\":\"85.5\",\"percent\":33}";
@@ -782,16 +1035,29 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        try {
+                            BiometricManager bm = getSystemService(BiometricManager.class);
+                            if (bm != null) {
+                                int status = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                                    ? bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                                    : bm.canAuthenticate();
+                                if (status != BiometricManager.BIOMETRIC_SUCCESS) {
+                                    emitBiometricFallback();
+                                    return;
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         try {
                             CancellationSignal cancellationSignal = new CancellationSignal();
                             DialogInterface.OnClickListener cancelListener = new DialogInterface.OnClickListener() {
                                 @Override
                                 public void onClick(DialogInterface dialog, int which) {
-                                    vibrate(20);
-                                    if (webView != null) {
-                                        webView.evaluateJavascript("if (window.onAuraSyncBiometricFailure) window.onAuraSyncBiometricFailure('cancelled');", null);
-                                    }
+                                    vibrate(15);
+                                    emitBiometricFallback();
                                 }
                             };
 
@@ -804,9 +1070,9 @@ public class MainActivity extends Activity {
 
                             BiometricPrompt prompt = new BiometricPrompt.Builder(MainActivity.this)
                                     .setTitle("AuraSync Security")
-                                    .setSubtitle("المصادقة ببصمة الإصبع أو الوجه")
-                                    .setDescription("المس مستشعر البصمة أو استخدم بصمة الوجه لفتح قفل التطبيق")
-                                    .setNegativeButton("إلغاء / رمز PIN", executor, cancelListener)
+                                    .setSubtitle("Biometric Authentication")
+                                    .setDescription("Verify fingerprint or face to unlock AuraSync")
+                                    .setNegativeButton("Use PIN", executor, cancelListener)
                                     .build();
 
                             prompt.authenticate(cancellationSignal, executor, new BiometricPrompt.AuthenticationCallback() {
@@ -814,7 +1080,6 @@ public class MainActivity extends Activity {
                                 public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
                                     super.onAuthenticationSucceeded(result);
                                     vibrate(35);
-                                    showToast("تم التحقق من البصمة بنجاح ✓");
                                     if (webView != null) {
                                         webView.evaluateJavascript("if (window.onAuraSyncBiometricSuccess) window.onAuraSyncBiometricSuccess();", null);
                                     }
@@ -823,8 +1088,7 @@ public class MainActivity extends Activity {
                                 @Override
                                 public void onAuthenticationFailed() {
                                     super.onAuthenticationFailed();
-                                    vibrate(140);
-                                    showToast("لم يتم التعرف على البصمة! حاول مجدداً");
+                                    vibrate(100);
                                     if (webView != null) {
                                         webView.evaluateJavascript("if (window.onAuraSyncBiometricFailedAttempt) window.onAuraSyncBiometricFailedAttempt();", null);
                                     }
@@ -833,10 +1097,21 @@ public class MainActivity extends Activity {
                                 @Override
                                 public void onAuthenticationError(int errorCode, CharSequence errString) {
                                     super.onAuthenticationError(errorCode, errString);
-                                    vibrate(40);
-                                    String msg = errString != null ? errString.toString() : "خطأ في المصادقة";
+                                    vibrate(30);
+                                    if (errorCode == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                                            || errorCode == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
+                                            || errorCode == BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS
+                                            || errorCode == BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT
+                                            || errorCode == BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE) {
+                                        emitBiometricFallback();
+                                        return;
+                                    }
+                                    String msg = errString != null ? errString.toString() : "Biometric error";
                                     if (webView != null) {
-                                        webView.evaluateJavascript("if (window.onAuraSyncBiometricFailure) window.onAuraSyncBiometricFailure('" + msg.replace("'", "\\'") + "');", null);
+                                        webView.evaluateJavascript(
+                                            "if (window.onAuraSyncBiometricFailure) window.onAuraSyncBiometricFailure(" + JSONObject.quote(msg) + ");",
+                                            null
+                                        );
                                     }
                                 }
                             });
@@ -846,37 +1121,48 @@ public class MainActivity extends Activity {
                         }
                     }
 
-                    // Fallback to PIN / UI verification if API < 28 or prompt is unavailable
-                    if (webView != null) {
-                        webView.evaluateJavascript("if (window.onAuraSyncBiometricFallback) window.onAuraSyncBiometricFallback();", null);
-                    }
+                    emitBiometricFallback();
                 }
             });
+        }
+
+        private void emitBiometricFallback() {
+            if (webView != null) {
+                webView.evaluateJavascript("if (window.onAuraSyncBiometricFallback) window.onAuraSyncBiometricFallback();", null);
+            }
         }
 
         @JavascriptInterface
         public void createMobileFolder(final String folderName) {
             final String name = folderName != null && !folderName.isEmpty() ? folderName : "aurasync-mobile";
-            runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    showToast("تم إنشاء مجلد " + name + " تلقائياً في السحابة ✓");
-                }
-            });
+            android.util.Log.d("AuraSyncFolder", "Native createMobileFolder invoked for: " + name);
         }
 
         @JavascriptInterface
         public void downloadCloudFile(final String fileName) {
             final String name = fileName != null && !fileName.isEmpty() ? fileName : "aurasync-file";
-            showToast("يرجى بدء التنزيل من داخل مستعرض الملفات: " + name);
+            showToast(name);
         }
 
         @JavascriptInterface
         public void downloadCloudFileWithAuth(final String fileName, final String downloadUrl, final String bearerToken) {
+            String hdrJson = "{}";
+            if (bearerToken != null && !bearerToken.isEmpty()) {
+                try {
+                    JSONObject h = new JSONObject();
+                    h.put("Authorization", "Bearer " + bearerToken);
+                    hdrJson = h.toString();
+                } catch (Exception ignored) {}
+            }
+            downloadCloudFileReal("legacy_" + System.currentTimeMillis(), fileName, downloadUrl, "GET", hdrJson);
+        }
+
+        @JavascriptInterface
+        public void downloadCloudFileReal(final String transferId, final String fileName, final String downloadUrl, final String method, final String headersJson) {
             final String safeName = (fileName != null && !fileName.isEmpty() ? fileName : "aurasync-file")
                     .replaceAll("[\\\\/:*?\"<>|]", "_");
-            if (downloadUrl == null || !downloadUrl.toLowerCase(java.util.Locale.US).startsWith("https://")) {
-                showToast("رابط تنزيل غير صالح");
+            if (downloadUrl == null || !downloadUrl.toLowerCase(Locale.US).startsWith("https://")) {
+                emitNativeDownloadEvent(transferId, false, "Invalid HTTPS download URL", safeName);
                 return;
             }
             ioExecutor.execute(new Runnable() {
@@ -884,39 +1170,61 @@ public class MainActivity extends Activity {
                 public void run() {
                     HttpsURLConnection conn = null;
                     try {
-                        URL url = new URL(downloadUrl);
-                        conn = (HttpsURLConnection) url.openConnection();
-                        conn.setConnectTimeout(20000);
-                        conn.setReadTimeout(120000);
-                        if (bearerToken != null && !bearerToken.isEmpty()) {
-                            conn.setRequestProperty("Authorization", "Bearer " + bearerToken);
-                        }
-                        int code = conn.getResponseCode();
-                        if (code >= 300 && code < 400 && conn.getHeaderField("Location") != null) {
-                            String nextUrl = conn.getHeaderField("Location");
-                            conn.disconnect();
-                            if (!nextUrl.toLowerCase(java.util.Locale.US).startsWith("https://")) {
-                                throw new SecurityException("Blocked insecure redirect");
+                        URL initialUrl = new URL(downloadUrl);
+                        String initialHost = initialUrl.getHost() != null ? initialUrl.getHost().toLowerCase(Locale.US) : "";
+                        String currentUrl = downloadUrl;
+                        String reqMethod = (method != null && !method.isEmpty()) ? method.toUpperCase(Locale.US) : "GET";
+
+                        for (int hop = 0; hop < 6; hop++) {
+                            if (!currentUrl.toLowerCase(Locale.US).startsWith("https://")) {
+                                throw new SecurityException("Blocked non-HTTPS download redirect");
                             }
-                            conn = (HttpsURLConnection) new URL(nextUrl).openConnection();
+                            URL u = new URL(currentUrl);
+                            String curHost = u.getHost() != null ? u.getHost().toLowerCase(Locale.US) : "";
+                            conn = (HttpsURLConnection) u.openConnection();
+                            conn.setInstanceFollowRedirects(false);
+                            conn.setRequestMethod(hop == 0 ? reqMethod : "GET");
                             conn.setConnectTimeout(20000);
-                            conn.setReadTimeout(120000);
+                            conn.setReadTimeout(180000);
+
+                            if (headersJson != null && !headersJson.isEmpty()) {
+                                JSONObject hdrs = new JSONObject(headersJson);
+                                Iterator<String> keys = hdrs.keys();
+                                while (keys.hasNext()) {
+                                    String k = keys.next();
+                                    // Strip Authorization on cross-host redirects (e.g., Graph -> CDN)
+                                    if ("authorization".equalsIgnoreCase(k) && !curHost.equals(initialHost)) {
+                                        continue;
+                                    }
+                                    conn.setRequestProperty(k, hdrs.optString(k, ""));
+                                }
+                            }
+
+                            int code = conn.getResponseCode();
+                            if (code >= 300 && code < 400 && conn.getHeaderField("Location") != null) {
+                                currentUrl = conn.getHeaderField("Location");
+                                conn.disconnect();
+                                conn = null;
+                                continue;
+                            }
+                            break;
                         }
-                        if (conn.getResponseCode() >= 400) {
-                            throw new RuntimeException("HTTP " + conn.getResponseCode());
+
+                        if (conn == null || conn.getResponseCode() >= 400) {
+                            throw new RuntimeException("HTTP " + (conn != null ? conn.getResponseCode() : 0));
                         }
 
                         OutputStream outStream = null;
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                             android.content.ContentValues values = new android.content.ContentValues();
                             values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, safeName);
-                            values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/AuraSync");
+                            values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/AuraSync");
                             Uri savedUri = getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                             if (savedUri != null) {
                                 outStream = getContentResolver().openOutputStream(savedUri);
                             }
                         } else {
-                            File dlDir = new File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "AuraSync");
+                            File dlDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "AuraSync");
                             if (!dlDir.exists()) dlDir.mkdirs();
                             outStream = new FileOutputStream(new File(dlDir, safeName));
                         }
@@ -934,9 +1242,9 @@ public class MainActivity extends Activity {
                         }
 
                         vibrate(30);
-                        showToast("✓ تم حفظ الملف في التنزيلات/AuraSync: " + safeName);
+                        emitNativeDownloadEvent(transferId, true, null, safeName);
                     } catch (Exception err) {
-                        showToast("فشل تنزيل الملف: " + safeName);
+                        emitNativeDownloadEvent(transferId, false, err.getMessage(), safeName);
                     } finally {
                         if (conn != null) conn.disconnect();
                     }
@@ -948,6 +1256,20 @@ public class MainActivity extends Activity {
         public void installUpdateApk(final String apkUrl, final String expectedSha256) {
             if (!isTrustedGitHubUrl(apkUrl)) {
                 sendUpdateProgressJs(-1, 0, 0, "Untrusted APK update URL");
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            Intent permIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
+                            permIntent.setData(Uri.parse("package:" + getPackageName()));
+                            startActivity(permIntent);
+                        } catch (Exception ignored) {}
+                    }
+                });
+                sendUpdateProgressJs(-1, 0, 0, "Allow installing unknown apps in Settings and try again");
                 return;
             }
             ioExecutor.execute(new Runnable() {
@@ -968,6 +1290,7 @@ public class MainActivity extends Activity {
                             if (code >= 300 && code < 400 && conn.getHeaderField("Location") != null) {
                                 currentUrl = conn.getHeaderField("Location");
                                 conn.disconnect();
+                                conn = null;
                                 continue;
                             }
                             break;
@@ -1039,7 +1362,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void uploadContentUri(final String transferId, final String contentUriStr, final String uploadUrl, final String method, final String headersJson) {
-            if (uploadUrl == null || !uploadUrl.toLowerCase(java.util.Locale.US).startsWith("https://")) {
+            if (uploadUrl == null || !uploadUrl.toLowerCase(Locale.US).startsWith("https://")) {
                 emitNativeUploadEvent(transferId, false, "Invalid HTTPS upload URL", 0);
                 return;
             }
@@ -1063,7 +1386,7 @@ public class MainActivity extends Activity {
                         conn.setDoOutput(true);
                         conn.setConnectTimeout(30000);
                         conn.setReadTimeout(300000);
-                        if (total > 0) {
+                        if (total >= 0) {
                             conn.setFixedLengthStreamingMode(total);
                         } else {
                             conn.setChunkedStreamingMode(65536);
@@ -1123,7 +1446,7 @@ public class MainActivity extends Activity {
         try {
             URL u = new URL(rawUrl);
             if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
-            String host = u.getHost() == null ? "" : u.getHost().toLowerCase(java.util.Locale.US);
+            String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.US);
             return "github.com".equals(host)
                     || "api.github.com".equals(host)
                     || host.endsWith(".githubusercontent.com");
@@ -1136,6 +1459,15 @@ public class MainActivity extends Activity {
         if (oauthServerSocket != null) {
             try { oauthServerSocket.close(); } catch (Exception ignored) {}
             oauthServerSocket = null;
+        }
+    }
+
+    private void closeSocketIfCurrent(ServerSocket server) {
+        if (server != null) {
+            try { server.close(); } catch (Exception ignored) {}
+            if (oauthServerSocket == server) {
+                oauthServerSocket = null;
+            }
         }
     }
 
@@ -1153,7 +1485,7 @@ public class MainActivity extends Activity {
 
     private static String toHex(byte[] bytes) {
         StringBuilder sb = new StringBuilder(bytes.length * 2);
-        for (byte b : bytes) sb.append(String.format(java.util.Locale.US, "%02x", b));
+        for (byte b : bytes) sb.append(String.format(Locale.US, "%02x", b));
         return sb.toString();
     }
 
@@ -1217,8 +1549,8 @@ public class MainActivity extends Activity {
         try {
             JSONObject obj = new JSONObject();
             obj.put("percent", pct);
-            obj.put("mbRead", String.format(java.util.Locale.US, "%.1f", mbRead));
-            obj.put("mbTotal", String.format(java.util.Locale.US, "%.1f", mbTotal));
+            obj.put("mbRead", String.format(Locale.US, "%.1f", mbRead));
+            obj.put("mbTotal", String.format(Locale.US, "%.1f", mbTotal));
             if (errMsg != null) obj.put("error", errMsg);
             final String js = "if (window.onAuraSyncUpdateProgress) { window.onAuraSyncUpdateProgress(" + obj.toString() + "); }";
             if (webView != null) {
@@ -1240,6 +1572,25 @@ public class MainActivity extends Activity {
             obj.put("payload", payload != null ? payload : "");
             obj.put("status", httpCode);
             final String js = "if (window.onAuraSyncNativeUploadResult) { window.onAuraSyncNativeUploadResult(" + obj.toString() + "); }";
+            if (webView != null) {
+                webView.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        webView.evaluateJavascript(js, null);
+                    }
+                });
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void emitNativeDownloadEvent(final String transferId, final boolean success, final String errMsg, final String fileName) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("transferId", transferId);
+            obj.put("success", success);
+            if (errMsg != null) obj.put("error", errMsg);
+            if (fileName != null) obj.put("fileName", fileName);
+            final String js = "if (window.onAuraSyncNativeDownloadResult) { window.onAuraSyncNativeDownloadResult(" + obj.toString() + "); }";
             if (webView != null) {
                 webView.post(new Runnable() {
                     @Override

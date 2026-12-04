@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { useTranslation } from '../../i18n';
 import BrandLogo from '../BrandLogo';
 import MobileHome from './MobileHome';
@@ -6,138 +6,276 @@ import MobileCloudExplorer from './MobileCloudExplorer';
 import MobileSettings from './MobileSettings';
 import MobileAutoBackup from './MobileAutoBackup';
 import MobileShareReceiver from './MobileShareReceiver';
+import {
+  MobileBottomSheet,
+  MobileButton,
+  MobileProgressBar,
+  MobileStatusPill,
+  mt,
+  triggerHaptic,
+} from './mobileUi';
 import { mobileEngine, AURASYNC_MOBILE_FOLDER } from '../../mobile/mobileEngine';
 
-// ─── Bottom Nav Icons ────────────────────────────────────────────────────────
+const MobileCloudLogin = lazy(() => import('./MobileCloudLogin'));
+
+// ─── Navigation & Security Icons ──────────────────────────────────────────────
 const HomeIcon = ({ active }) => (
-  <svg viewBox="0 0 24 24" fill={active ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ width: 22, height: 22 }}>
-    <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
-    <polyline points="9 22 9 12 15 12 15 22"/>
+  <svg viewBox="0 0 24 24" width="22" height="22" fill={active ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    <polyline points="9 22 9 12 15 12 15 22" />
+  </svg>
+);
+
+const BackupIcon = ({ active }) => (
+  <svg viewBox="0 0 24 24" width="22" height="22" fill={active ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+    <circle cx="12" cy="13" r="4" fill={active ? 'var(--m-bg-surface)' : 'none'} />
   </svg>
 );
 
 const FilesIcon = ({ active }) => (
-  <svg viewBox="0 0 24 24" fill={active ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ width: 22, height: 22 }}>
-    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
-  </svg>
-);
-
-const SettingsIcon = ({ active }) => (
-  <svg viewBox="0 0 24 24" fill={active ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ width: 22, height: 22 }}>
-    <circle cx="12" cy="12" r="3"/>
-    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-  </svg>
-);
-
-// ─── Auto-Backup Icon ────────────────────────────────────────────────────────
-const BackupIcon = ({ active }) => (
-  <svg viewBox="0 0 24 24" fill={active ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ width: 22, height: 22 }}>
-    <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
-    <circle cx="12" cy="13" r="4"/>
+  <svg viewBox="0 0 24 24" width="22" height="22" fill={active ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
   </svg>
 );
 
 const ShareTabIcon = ({ active }) => (
-  <svg viewBox="0 0 24 24" fill={active ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ width: 22, height: 22 }}>
-    <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
-    <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
+  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth={active ? '2.3' : '2'} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="18" cy="5" r="3" fill={active ? 'currentColor' : 'none'} />
+    <circle cx="6" cy="12" r="3" fill={active ? 'currentColor' : 'none'} />
+    <circle cx="18" cy="19" r="3" fill={active ? 'currentColor' : 'none'} />
+    <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
+    <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
   </svg>
 );
 
+const SettingsIcon = ({ active }) => (
+  <svg viewBox="0 0 24 24" width="22" height="22" fill={active ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="3" fill={active ? 'var(--m-bg-surface)' : 'none'} />
+    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
+  </svg>
+);
+
+const FingerprintIcon = ({ size = 24 }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4" />
+    <path d="M14 13.12c0 2.38 0 6.38-1 8.88" />
+    <path d="M17.29 21.02c.12-.6.43-2.3.5-3.02" />
+    <path d="M2 12a10 10 0 0 1 18-6" />
+    <path d="M2 16h.01" />
+    <path d="M21.8 16c.2-2 .131-5.354 0-6" />
+    <path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2" />
+    <path d="M8.65 22c.21-.66.45-1.32.57-2" />
+    <path d="M9 6.8a6 6 0 0 1 9 5.2v2" />
+  </svg>
+);
+
+function getExpectedPinLength() {
+  try {
+    if (typeof mobileEngine.getPinLength === 'function') {
+      const len = Number(mobileEngine.getPinLength());
+      if (len >= 4 && len <= 8) return len;
+    }
+    const raw = localStorage.getItem('aurasync_mobile_pin_record');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const len = Number(parsed?.length);
+      if (len >= 4 && len <= 8) return len;
+    }
+  } catch (_) {}
+  return 4;
+}
+
 export default function MobileApp({
-  version = '1.0.67',
-  accounts = [],
-  storage = {},
-  stats = {},
-  files = [],
-  onTriggerSync,
+  version = '1.0.68',
   onSwitchToDesktop,
-  isSyncing = false
 }) {
   const { language, setLanguage } = useTranslation();
   const isRtl = language === 'ar';
 
-  const [activeTab, setActiveTab] = useState(() => (
-    (mobileEngine.stagedShareFiles && mobileEngine.stagedShareFiles.length > 0) ? 'share' : 'home'
-  ));
+  const initialTab = (mobileEngine.stagedShareFiles && mobileEngine.stagedShareFiles.length > 0) ? 'share' : 'home';
+  const [activeTab, setActiveTab] = useState(initialTab);
+  const [mountedTabs, setMountedTabs] = useState(() => ({ [initialTab]: true }));
   const [stagedCount, setStagedCount] = useState(() => (mobileEngine.stagedShareFiles || []).length);
   const [toast, setToast] = useState(null);
-  const [pressedTab, setPressedTab] = useState(null);
+  const [isOnline, setIsOnline] = useState(() => (
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  ));
 
-  // Theme: 'dark' | 'light'
   const [theme, setTheme] = useState(() => {
     try {
-      return localStorage.getItem('aurasync_mobile_theme') || mobileEngine.settings.theme || 'dark';
+      const saved = mobileEngine.settings.theme || localStorage.getItem('aurasync_mobile_theme') || 'dark';
+      return saved === 'light' ? 'light' : 'dark';
     } catch (_) {
       return 'dark';
     }
   });
   const [liteMode, setLiteMode] = useState(() => Boolean(mobileEngine.settings.liteMode));
+  const [biometricEnabled, setBiometricEnabled] = useState(() => Boolean(mobileEngine.settings.biometricLock));
 
-  useEffect(() => {
-    const unsub = mobileEngine.subscribe((ev, data) => {
-      if (ev === 'settings_updated' && data && typeof data.liteMode === 'boolean') {
-        setLiteMode(data.liteMode);
-      }
-    });
-    return unsub;
-  }, []);
+  // Optional update sheet & quick sign-in screen
+  const [availableUpdate, setAvailableUpdate] = useState(() => mobileEngine.cachedUpdate || null);
+  const [showUpdateSheet, setShowUpdateSheet] = useState(false);
+  const [isUpdating, setIsUpdating] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState(null);
+  const [updateStatus, setUpdateStatus] = useState('');
+  const [showLoginScreen, setShowLoginScreen] = useState(false);
 
-  // Permission prompt on startup
+  // Permission bottom sheet
   const [showPermPrompt, setShowPermPrompt] = useState(false);
 
-  // Biometric lock & PIN prompt
+  // Biometric & PIN lock state
   const [isLocked, setIsLocked] = useState(() => Boolean(mobileEngine.settings.biometricLock));
+  const [pinLength, setPinLength] = useState(getExpectedPinLength);
+  const [hasCustomPin, setHasCustomPin] = useState(() => Boolean(mobileEngine.hasPin?.()));
   const [bioError, setBioError] = useState(false);
   const [enteredPin, setEnteredPin] = useState('');
   const [pinError, setPinError] = useState(false);
   const [pinSuccess, setPinSuccess] = useState(false);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
 
-  const isDark = theme === 'dark';
+  const isDark = theme !== 'light';
+  const toastTimerRef = useRef(null);
+  const mainScrollRef = useRef(null);
+  const isAuthenticatingRef = useRef(false);
 
-  const triggerHaptic = useCallback((ms = 15) => {
-    try {
-      if (window.AuraSyncAndroid?.vibrate) window.AuraSyncAndroid.vibrate(ms);
-      else if (navigator.vibrate) navigator.vibrate(ms);
-    } catch (_) {}
+  useEffect(() => {
+    isAuthenticatingRef.current = isAuthenticating;
+  }, [isAuthenticating]);
+
+  // Cleanup toast timer on unmount
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
   }, []);
 
   const showToast = useCallback((msg, type = 'info') => {
-    triggerHaptic(25);
-    setToast({ msg, type });
-    setTimeout(() => setToast(null), 3400);
-  }, [triggerHaptic]);
+    triggerHaptic(20);
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    setToast({ msg, type, id: Date.now() });
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+    }, 3400);
+  }, []);
 
-  // Auto-open Share Queue when external Android share intent delivers files
+  // Sync <html> classes, dir, lang, theme-color meta, and Android system bars
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('mobile-theme-dark', isDark);
+    root.classList.toggle('mobile-theme-light', !isDark);
+    root.classList.toggle('perf-lite', liteMode);
+    root.setAttribute('dir', isRtl ? 'rtl' : 'ltr');
+    root.setAttribute('lang', isRtl ? 'ar' : 'en');
+
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', isDark ? '#080B12' : '#F4F6FA');
+    }
+
+    try {
+      window.AuraSyncAndroid?.setSystemBarTheme?.(isDark);
+    } catch (_) {}
+  }, [isDark, liteMode, isRtl]);
+
+  // Clean mobile theme classes if returning to desktop shell
+  useEffect(() => {
+    return () => {
+      const root = document.documentElement;
+      root.classList.remove('mobile-theme-dark', 'mobile-theme-light');
+    };
+  }, []);
+
+  // Subscribe to engine events
   useEffect(() => {
     const unsub = mobileEngine.subscribe((event, data) => {
-      if (event === 'share_staged') {
+      if (event === 'settings_updated' && data) {
+        if (data.theme && (data.theme === 'dark' || data.theme === 'light')) {
+          setTheme(data.theme);
+        }
+        if (typeof data.liteMode === 'boolean') {
+          setLiteMode(data.liteMode);
+        }
+        if (typeof data.biometricLock === 'boolean') {
+          setBiometricEnabled(data.biometricLock);
+        }
+        setPinLength(getExpectedPinLength());
+        setHasCustomPin(Boolean(mobileEngine.hasPin?.()));
+      } else if (event === 'share_staged') {
         const list = Array.isArray(data) ? data : [];
         setStagedCount(list.length);
         if (list.length > 0) {
+          setMountedTabs((prev) => (prev.share ? prev : { ...prev, share: true }));
           setActiveTab('share');
         }
+      } else if (event === 'update_available' && data?.hasUpdate) {
+        setAvailableUpdate(data);
+      } else if (event === 'network_changed' && typeof data?.isOnline === 'boolean') {
+        setIsOnline(data.isOnline);
+      } else if (event === 'auth_success') {
+        setShowLoginScreen(false);
       }
     });
     return unsub;
   }, []);
 
-  // Request permissions on first launch
+  // Network online/offline listeners
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  // Background check for APK updates (non-blocking)
+  useEffect(() => {
+    mobileEngine.checkForMobileUpdates?.(version).then((info) => {
+      if (info && info.hasUpdate) {
+        setAvailableUpdate(info);
+      }
+    }).catch(() => {});
+  }, [version]);
+
+  // First-launch permissions prompt
   useEffect(() => {
     try {
-      const granted = localStorage.getItem('aurasync_mobile_perms_granted');
-      if (!granted) {
+      const dismissed = localStorage.getItem('aurasync_mobile_perms_granted');
+      if (!dismissed && !mobileEngine.settings.permsGranted) {
         setShowPermPrompt(true);
-        if (window.AuraSyncAndroid?.requestStoragePermissions) {
-          window.AuraSyncAndroid.requestStoragePermissions();
-        }
       }
     } catch (_) {}
   }, []);
 
+  // Auto-lock on visibilitychange when biometricLock is enabled
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (
+        document.visibilityState === 'hidden' &&
+        mobileEngine.settings.biometricLock &&
+        !isAuthenticatingRef.current
+      ) {
+        setEnteredPin('');
+        setPinError(false);
+        setBioError(false);
+        setPinSuccess(false);
+        setPinLength(getExpectedPinLength());
+        setHasCustomPin(Boolean(mobileEngine.hasPin?.()));
+        setIsLocked(true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, []);
+
   const handleUnlockBiometric = useCallback(async () => {
-    triggerHaptic(25);
+    triggerHaptic(20);
     setIsAuthenticating(true);
     setBioError(false);
     try {
@@ -150,44 +288,52 @@ export default function MobileApp({
           setIsLocked(false);
           setPinSuccess(false);
           setEnteredPin('');
-          showToast(isRtl ? '✓ تم التحقق من البصمة بنجاح' : '✓ Unlocked with biometrics', 'success');
-        }, 300);
+          showToast(mt(isRtl, '✓ تم التحقق من البصمة بنجاح', '✓ Unlocked with biometrics'), 'success');
+        }, 240);
       } else if (ok === false) {
         setBioError(true);
-        triggerHaptic(120);
-        setTimeout(() => setBioError(false), 2500);
+        triggerHaptic(100);
+        setTimeout(() => setBioError(false), 2600);
       } else {
-        // null -> No hardware biometrics or unsupported, hint PIN
-        showToast(isRtl ? 'أدخل رمز PIN للفتح (الافتراضي: 1234)' : 'Enter PIN to unlock (default: 1234)', 'info');
+        showToast(
+          mt(
+            isRtl,
+            hasCustomPin ? 'أدخل رمز PIN للفتح' : 'أدخل رمز PIN للفتح (الافتراضي: 1234)',
+            hasCustomPin ? 'Enter your PIN to unlock' : 'Enter PIN to unlock (default: 1234)'
+          ),
+          'info'
+        );
       }
     } catch (_) {
       setIsAuthenticating(false);
       setBioError(true);
-      setTimeout(() => setBioError(false), 2500);
+      setTimeout(() => setBioError(false), 2600);
     }
-  }, [isRtl, showToast, triggerHaptic]);
+  }, [hasCustomPin, isRtl, showToast]);
 
-  // Biometric prompt on launch if on Android native
+  // Trigger native Android biometric prompt automatically when locked
   useEffect(() => {
-    if (isLocked) {
-      triggerHaptic(30);
-      if (typeof window !== 'undefined' && window.AuraSyncAndroid?.requestBiometricAuth) {
-        const timer = setTimeout(() => {
-          handleUnlockBiometric();
-        }, 350);
-        return () => clearTimeout(timer);
-      }
+    if (!isLocked) return undefined;
+    setPinLength(getExpectedPinLength());
+    setHasCustomPin(Boolean(mobileEngine.hasPin?.()));
+    if (typeof window !== 'undefined' && window.AuraSyncAndroid?.requestBiometricAuth) {
+      const timer = setTimeout(() => {
+        handleUnlockBiometric();
+      }, 320);
+      return () => clearTimeout(timer);
     }
-  }, [isLocked, handleUnlockBiometric, triggerHaptic]);
+    return undefined;
+  }, [isLocked, handleUnlockBiometric]);
 
   const handleDigitPress = useCallback((digit) => {
-    if (enteredPin.length >= 4 || pinSuccess) return;
+    if (enteredPin.length >= pinLength || pinSuccess) return;
     triggerHaptic(12);
     const nextPin = enteredPin + digit;
     setEnteredPin(nextPin);
     setBioError(false);
+    setPinError(false);
 
-    if (nextPin.length === 4) {
+    if (nextPin.length === pinLength) {
       const valid = mobileEngine.verifyPin(nextPin);
       if (valid) {
         setPinSuccess(true);
@@ -196,591 +342,622 @@ export default function MobileApp({
           setIsLocked(false);
           setEnteredPin('');
           setPinSuccess(false);
-          showToast(isRtl ? '✓ تم التحقق من رمز PIN وإلغاء القفل' : '✓ Unlocked with PIN', 'success');
-        }, 300);
+          showToast(mt(isRtl, '✓ تم فتح القفل بنجاح', '✓ Vault unlocked'), 'success');
+        }, 220);
       } else {
         setPinError(true);
-        triggerHaptic(120);
+        triggerHaptic(100);
         setTimeout(() => {
           setEnteredPin('');
           setPinError(false);
-        }, 600);
+        }, 550);
       }
     }
-  }, [enteredPin, pinSuccess, isRtl, showToast, triggerHaptic]);
+  }, [enteredPin, pinLength, pinSuccess, isRtl, showToast]);
 
   const handleBackspace = useCallback(() => {
     if (enteredPin.length === 0 || pinSuccess) return;
     triggerHaptic(10);
-    setEnteredPin(prev => prev.slice(0, -1));
-  }, [enteredPin, pinSuccess, triggerHaptic]);
+    setEnteredPin((prev) => prev.slice(0, -1));
+  }, [enteredPin, pinSuccess]);
 
-  const handleToggleTheme = () => {
-    triggerHaptic(20);
+  // Support hardware keyboard entry on lock screen
+  useEffect(() => {
+    if (!isLocked) return undefined;
+    const onKeyDown = (e) => {
+      if (/^[0-9]$/.test(e.key)) {
+        e.preventDefault();
+        handleDigitPress(e.key);
+      } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        handleBackspace();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isLocked, handleDigitPress, handleBackspace]);
+
+  const handleToggleTheme = useCallback(() => {
+    triggerHaptic(15);
     const next = isDark ? 'light' : 'dark';
     setTheme(next);
     mobileEngine.saveSettings({ theme: next });
     showToast(
       next === 'dark'
-        ? (isRtl ? 'تم تفعيل الوضع الليلي (Dark Mode)' : 'Dark mode activated')
-        : (isRtl ? 'تم تفعيل الوضع الفاتح (Light Mode)' : 'Light mode activated'),
+        ? mt(isRtl, 'تم تفعيل المظهر الداكن', 'Dark theme activated')
+        : mt(isRtl, 'تم تفعيل المظهر الفاتح', 'Light theme activated'),
       'info'
     );
-  };
+  }, [isDark, isRtl, showToast]);
+
+  const handleToggleLanguage = useCallback(() => {
+    triggerHaptic(15);
+    const next = isRtl ? 'en' : 'ar';
+    if (setLanguage) setLanguage(next);
+    mobileEngine.saveSettings({ language: next });
+    showToast(
+      next === 'ar' ? 'تم التبديل إلى العربية' : 'Switched to English',
+      'success'
+    );
+  }, [isRtl, setLanguage, showToast]);
+
+  const handleLockNow = useCallback(() => {
+    triggerHaptic(20);
+    setEnteredPin('');
+    setPinError(false);
+    setBioError(false);
+    setPinSuccess(false);
+    setPinLength(getExpectedPinLength());
+    setHasCustomPin(Boolean(mobileEngine.hasPin?.()));
+    setIsLocked(true);
+  }, []);
 
   const handleGrantPermissions = async () => {
-    triggerHaptic(30);
+    triggerHaptic(25);
     await mobileEngine.requestAllPermissions();
-    localStorage.setItem('aurasync_mobile_perms_granted', 'true');
+    try {
+      localStorage.setItem('aurasync_mobile_perms_granted', 'true');
+    } catch (_) {}
     setShowPermPrompt(false);
     showToast(
-      isRtl ? '✓ تم منح جميع أذونات الهاتف والملفات بنجاح' : '✓ Mobile and storage permissions granted',
+      mt(isRtl, '✓ تم تفعيل أذونات الوسائط والتخزين', '✓ Storage & media permissions ready'),
       'success'
     );
   };
 
-  const handleTabChange = useCallback((tabId) => {
-    if (tabId === activeTab) return;
-    triggerHaptic(12);
-    setPressedTab(tabId);
-    setTimeout(() => setPressedTab(null), 300);
-    setActiveTab(tabId);
-  }, [activeTab, triggerHaptic]);
+  const handleDismissPermissions = () => {
+    triggerHaptic(10);
+    try {
+      localStorage.setItem('aurasync_mobile_perms_granted', 'deferred');
+    } catch (_) {}
+    setShowPermPrompt(false);
+  };
 
-  // 5 Bottom Tabs
+  const handleTabChange = useCallback((tabId) => {
+    triggerHaptic(10);
+    setMountedTabs((prev) => (prev[tabId] ? prev : { ...prev, [tabId]: true }));
+    if (tabId !== activeTab) {
+      setActiveTab(tabId);
+      if (mainScrollRef.current) {
+        mainScrollRef.current.scrollTop = 0;
+      }
+    }
+  }, [activeTab]);
+
   const tabs = [
-    { id: 'home',     ar: 'الرئيسية', en: 'Home',     Icon: HomeIcon },
+    { id: 'home',     ar: 'الرئيسية',  en: 'Home',     Icon: HomeIcon },
     { id: 'backup',   ar: 'النسخ',     en: 'Backup',   Icon: BackupIcon },
     { id: 'files',    ar: 'الملفات',   en: 'Files',    Icon: FilesIcon },
-    { id: 'share',    ar: stagedCount > 0 ? `المشاركة (${stagedCount})` : 'المشاركة', en: stagedCount > 0 ? `Share (${stagedCount})` : 'Share', Icon: ShareTabIcon },
+    { id: 'share',    ar: 'المشاركة',  en: 'Share',    Icon: ShareTabIcon, badge: stagedCount },
     { id: 'settings', ar: 'الإعدادات', en: 'Settings', Icon: SettingsIcon },
   ];
 
-  // Theme styling tokens
-  const colors = {
-    bg: isDark ? '#060810' : '#f8fafc',
-    surface: isDark ? 'rgba(15,20,40,0.92)' : '#ffffff',
-    border: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(226,232,240,0.9)',
-    text: isDark ? '#f8fafc' : '#0f172a',
-    textMuted: isDark ? '#94a3b8' : '#64748b',
-    headerBg: isDark ? 'rgba(6,8,16,0.96)' : 'rgba(255,255,255,0.95)',
-    navBg: isDark ? 'rgba(8,10,22,0.98)' : 'rgba(255,255,255,0.98)',
-    accent: isDark ? '#3b82f6' : '#2563eb',
-    accentLight: isDark ? 'rgba(59,130,246,0.15)' : 'rgba(37,99,235,0.1)',
-  };
+  // Optional Quick Sign-In Overlay (non-blocking, triggered on demand)
+  if (showLoginScreen) {
+    return (
+      <Suspense
+        fallback={
+          <div className="m-shell" style={{ height: '100dvh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            AuraSync…
+          </div>
+        }
+      >
+        <MobileCloudLogin
+          theme={theme}
+          isDark={isDark}
+          liteMode={liteMode}
+          language={language}
+          isRtl={isRtl}
+          version={version}
+          onLoginSuccess={() => setShowLoginScreen(false)}
+          onContinueGuest={() => setShowLoginScreen(false)}
+          onClose={() => setShowLoginScreen(false)}
+          onShowToast={showToast}
+          showToast={showToast}
+        />
+      </Suspense>
+    );
+  }
 
-  const toastBg = { info: isDark ? '#1e3a5f' : '#eff6ff', success: isDark ? '#14532d' : '#ecfdf5', warn: isDark ? '#451a03' : '#fffbeb' };
-  const toastBorder = { info: 'rgba(59,130,246,0.4)', success: 'rgba(52,211,153,0.4)', warn: 'rgba(245,158,11,0.4)' };
-  const toastColor = { info: isDark ? '#93c5fd' : '#1d4ed8', success: isDark ? '#6ee7b7' : '#047857', warn: isDark ? '#fcd34d' : '#b45309' };
+  const toastTone =
+    toast?.type === 'success'
+      ? { color: 'var(--m-success)', border: 'var(--m-success-border)', bg: 'var(--m-success-soft)' }
+      : toast?.type === 'warn'
+      ? { color: 'var(--m-warning)', border: 'var(--m-warning-border)', bg: 'var(--m-warning-soft)' }
+      : { color: 'var(--m-accent)', border: 'var(--m-accent-border)', bg: 'var(--m-accent-soft)' };
+
+  const childProps = {
+    version,
+    theme,
+    isDark,
+    liteMode,
+    language,
+    isRtl,
+    isOnline,
+    onNavigateTab: handleTabChange,
+    onShowToast: showToast,
+    showToast,
+    onToggleTheme: handleToggleTheme,
+    onToggleLanguage: handleToggleLanguage,
+    onSwitchToDesktop,
+    onOpenLogin: () => setShowLoginScreen(true),
+    onLockNow: handleLockNow,
+  };
 
   return (
     <div
       dir={isRtl ? 'rtl' : 'ltr'}
+      className={`m-shell ${isDark ? 'mobile-theme-dark' : 'mobile-theme-light'}`}
       style={{
-        position: 'relative', display: 'flex', flexDirection: 'column',
-        width: '100%', height: '100%', minHeight: '100vh',
-        background: colors.bg,
-        fontFamily: "'Inter','Segoe UI',system-ui,sans-serif",
-        color: colors.text, overflowX: 'hidden',
-        WebkitFontSmoothing: 'antialiased',
-        transition: 'background-color 0.25s ease, color 0.25s ease',
+        position: 'relative',
+        display: 'flex',
+        flexDirection: 'column',
+        width: '100%',
+        height: '100%',
+        minHeight: '100dvh',
+        overflowX: 'hidden',
+        overflowY: 'hidden',
+        backgroundColor: 'var(--m-bg-canvas)',
+        color: 'var(--m-text-primary)',
       }}
     >
-      {/* Ambient background glow */}
-      <div style={{
-        position: 'fixed', top: 0, left: '50%', transform: 'translateX(-50%)',
-        width: '80%', height: '220px', pointerEvents: 'none', zIndex: 0,
-        background: isDark
-          ? 'radial-gradient(ellipse at top, rgba(37,99,235,0.1) 0%, transparent 70%)'
-          : 'radial-gradient(ellipse at top, rgba(37,99,235,0.06) 0%, transparent 70%)',
-      }}/>
-
-      {/* ── Header ──────────────────────────────────────────────────────── */}
-      <header style={{
-        position: 'sticky', top: 0, zIndex: 30,
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        padding: '14px 18px 12px',
-        background: colors.headerBg,
-        borderBottom: `1px solid ${colors.border}`,
-      }}>
-        {/* Brand */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div style={{ position: 'relative' }}>
-            <BrandLogo size={32} />
-            <span style={{
-              position: 'absolute', bottom: -1, right: -1,
-              width: 9, height: 9, borderRadius: '50%',
-              background: '#10b981',
-              boxShadow: '0 0 8px rgba(16,185,129,0.9)',
-              border: `2px solid ${colors.bg}`,
-            }}/>
-          </div>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ fontSize: 16, fontWeight: 900, color: colors.text, letterSpacing: '-0.5px' }}>
-                AuraSync
-              </span>
-              <span style={{
-                fontSize: 9, fontWeight: 800, letterSpacing: 1.5,
-                padding: '2px 7px', borderRadius: 999,
-                background: colors.accentLight,
-                color: colors.accent,
-                border: `1px solid ${colors.accent}40`,
-              }}>
-                MOBILE
-              </span>
+      {/* ── Safe-Area Sticky Top Header ──────────────────────────────────── */}
+      <header
+        style={{
+          position: 'sticky',
+          top: 0,
+          zIndex: 30,
+          background: 'var(--m-bg-chrome)',
+          borderBottom: '1px solid var(--m-border-subtle)',
+          paddingTop: 'max(10px, env(safe-area-inset-top))',
+          paddingBottom: 10,
+          paddingInline: 14,
+          flexShrink: 0,
+        }}
+      >
+        <div
+          style={{
+            maxWidth: 480,
+            margin: '0 auto',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+          }}
+        >
+          {/* Brand & Folder Identity */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+            <div style={{ position: 'relative', flexShrink: 0 }}>
+              <BrandLogo size={32} />
+              <span
+                title={isOnline ? mt(isRtl, 'متصل بالإنترنت', 'Online') : mt(isRtl, 'غير متصل بالإنترنت', 'Offline')}
+                style={{
+                  position: 'absolute',
+                  bottom: -1,
+                  insetInlineEnd: -1,
+                  width: 10,
+                  height: 10,
+                  borderRadius: '50%',
+                  background: isOnline ? 'var(--m-success)' : 'var(--m-warning)',
+                  border: '2px solid var(--m-bg-surface)',
+                }}
+              />
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 1 }}>
-              <span style={{ fontSize: 10, color: colors.textMuted, fontFamily: 'monospace' }}>
-                📁 {AURASYNC_MOBILE_FOLDER}
-              </span>
+
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap' }}>
+                <span
+                  style={{
+                    fontSize: 16,
+                    fontWeight: 800,
+                    letterSpacing: '-0.02em',
+                    color: 'var(--m-text-primary)',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  AuraSync
+                </span>
+                <span
+                  className="m-tabular"
+                  dir="ltr"
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 700,
+                    padding: '2px 7px',
+                    borderRadius: 999,
+                    background: 'var(--m-accent-soft)',
+                    color: 'var(--m-accent)',
+                    border: '1px solid var(--m-accent-border)',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                  }}
+                >
+                  v{version}
+                </span>
+              </div>
+              <div
+                dir="ltr"
+                style={{
+                  fontSize: 11,
+                  color: 'var(--m-text-muted)',
+                  fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  textAlign: isRtl ? 'right' : 'left',
+                  marginTop: 1,
+                }}
+              >
+                {AURASYNC_MOBILE_FOLDER}
+              </div>
             </div>
           </div>
-        </div>
 
-        {/* Header Controls: Theme toggle + Desktop switch + Version */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {/* Theme Switcher Button */}
-          <button
-            onClick={handleToggleTheme}
-            title={isDark ? 'التبديل إلى الوضع الفاتح' : 'Switch to Dark Mode'}
-            style={{
-              padding: '6px 10px', borderRadius: 12,
-              background: colors.surface,
-              border: `1px solid ${colors.border}`,
-              color: colors.text, cursor: 'pointer',
-              display: 'flex', alignItems: 'center', gap: 4,
-              fontSize: 11, fontWeight: 700,
-            }}
-          >
-            {isDark ? (
-              <>
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#f59e0b" strokeWidth="2">
-                  <circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
-                </svg>
-                <span style={{ fontSize: 10 }}>فاتح</span>
-              </>
-            ) : (
-              <>
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#6366f1" strokeWidth="2">
-                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-                </svg>
-                <span style={{ fontSize: 10 }}>داكن</span>
-              </>
+          {/* Ergonomic 44x44px Quick Controls */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            {!isOnline && (
+              <MobileStatusPill tone="warning" dot>
+                {mt(isRtl, 'أوفلاين', 'Offline')}
+              </MobileStatusPill>
             )}
-          </button>
 
-          {onSwitchToDesktop && (
+            {biometricEnabled && (
+              <button
+                type="button"
+                onClick={handleLockNow}
+                aria-label={mt(isRtl, 'قفل التطبيق', 'Lock App')}
+                title={mt(isRtl, 'قفل التطبيق', 'Lock App')}
+                className="m-press m-touch-target"
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: 13,
+                  background: 'var(--m-bg-surface-2)',
+                  border: '1px solid var(--m-border-subtle)',
+                  color: 'var(--m-text-secondary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                }}
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+              </button>
+            )}
+
             <button
-              onClick={() => { triggerHaptic(20); onSwitchToDesktop(); }}
-              title={isRtl ? 'إغلاق المعاينة' : 'Exit Preview'}
+              type="button"
+              onClick={handleToggleLanguage}
+              aria-label={mt(isRtl, 'تبديل اللغة إلى الإنجليزية', 'Switch language to Arabic')}
+              title={mt(isRtl, 'تبديل اللغة', 'Switch Language')}
+              className="m-press m-touch-target"
               style={{
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                width: 28, height: 28, borderRadius: 10,
-                background: colors.surface,
-                border: `1px solid ${colors.border}`,
-                color: colors.textMuted,
+                width: 44,
+                height: 44,
+                borderRadius: 13,
+                background: 'var(--m-bg-surface-2)',
+                border: '1px solid var(--m-border-subtle)',
+                color: 'var(--m-text-primary)',
+                fontSize: 12,
+                fontWeight: 800,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
                 cursor: 'pointer',
               }}
             >
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <line x1="18" y1="6" x2="6" y2="18"/>
-                <line x1="6" y1="6" x2="18" y2="18"/>
-              </svg>
+              {isRtl ? 'EN' : 'ع'}
             </button>
-          )}
 
-          <div style={{
-            padding: '4px 9px', borderRadius: 10,
-            background: colors.surface,
-            border: `1px solid ${colors.border}`,
-            fontFamily: 'monospace', fontSize: 10, fontWeight: 700, color: colors.textMuted,
-          }}>
-            v{version}
+            <button
+              type="button"
+              onClick={handleToggleTheme}
+              aria-label={
+                isDark
+                  ? mt(isRtl, 'التبديل إلى المظهر الفاتح', 'Switch to light theme')
+                  : mt(isRtl, 'التبديل إلى المظهر الداكن', 'Switch to dark theme')
+              }
+              title={
+                isDark
+                  ? mt(isRtl, 'المظهر الفاتح', 'Light Theme')
+                  : mt(isRtl, 'المظهر الداكن', 'Dark Theme')
+              }
+              className="m-press m-touch-target"
+              style={{
+                width: 44,
+                height: 44,
+                borderRadius: 13,
+                background: 'var(--m-bg-surface-2)',
+                border: '1px solid var(--m-border-subtle)',
+                color: isDark ? '#FBBF24' : '#4F46E5',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              {isDark ? (
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="5" />
+                  <line x1="12" y1="1" x2="12" y2="3" />
+                  <line x1="12" y1="21" x2="12" y2="23" />
+                  <line x1="4.22" y1="4.22" x2="5.64" y2="5.64" />
+                  <line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
+                  <line x1="1" y1="12" x2="3" y2="12" />
+                  <line x1="21" y1="12" x2="23" y2="12" />
+                  <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
+                  <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                </svg>
+              )}
+            </button>
+
+            {onSwitchToDesktop && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(15);
+                  onSwitchToDesktop();
+                }}
+                aria-label={mt(isRtl, 'العودة لنسخة الكمبيوتر', 'Return to Desktop')}
+                title={mt(isRtl, 'العودة لنسخة الكمبيوتر', 'Return to Desktop')}
+                className="m-press m-touch-target"
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: 13,
+                  background: 'var(--m-bg-surface-2)',
+                  border: '1px solid var(--m-border-subtle)',
+                  color: 'var(--m-text-secondary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                }}
+              >
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
+            )}
           </div>
         </div>
       </header>
 
-      {/* ── Main View (Render Active Tab) ─────────────────────────────────── */}
-      <main style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', paddingBottom: 88, position: 'relative', zIndex: 10 }}>
-        <div style={{ maxWidth: 480, margin: '0 auto', padding: '16px 16px 0' }}>
-          <div key={activeTab} style={{ animation: liteMode ? 'none' : 'pageFadeIn 0.2s ease-out both' }}>
-            {activeTab === 'home' && (
-              <MobileHome
-                version={version}
-                theme={theme}
-                onNavigateTab={handleTabChange}
-                onShowToast={showToast}
-              />
-            )}
-            {activeTab === 'backup' && (
-              <MobileAutoBackup
-                onShowToast={showToast}
-              />
-            )}
-            {activeTab === 'files' && (
-              <MobileCloudExplorer
-                theme={theme}
-                onShowToast={showToast}
-              />
-            )}
-            {activeTab === 'share' && (
-              <MobileShareReceiver
-                onNavigateTab={handleTabChange}
-                onShowToast={showToast}
-              />
-            )}
-            {activeTab === 'settings' && (
-              <MobileSettings
-                version={version}
-                theme={theme}
-                onToggleTheme={handleToggleTheme}
-                onSwitchToDesktop={onSwitchToDesktop}
-                onShowToast={showToast}
-              />
-            )}
-          </div>
+      {/* ── Main Scrollable Content (Keep Visited Tabs Alive) ─────────────── */}
+      <main
+        ref={mainScrollRef}
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: 'auto',
+          overflowX: 'hidden',
+          overscrollBehavior: 'contain',
+          paddingBottom: 'calc(84px + env(safe-area-inset-bottom, 0px))',
+          position: 'relative',
+          zIndex: 10,
+        }}
+      >
+        <div style={{ maxWidth: 480, margin: '0 auto', padding: '14px 16px 0', boxSizing: 'border-box' }}>
+          {/* Non-intrusive App Update Banner */}
+          {availableUpdate?.hasUpdate && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(15);
+                setShowUpdateSheet(true);
+              }}
+              className="m-card m-press"
+              style={{
+                width: '100%',
+                marginBottom: 12,
+                padding: '10px 14px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                background: 'var(--m-success-soft)',
+                borderColor: 'var(--m-success-border)',
+                cursor: 'pointer',
+                textAlign: 'start',
+              }}
+            >
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--m-success)' }}>
+                  {mt(isRtl, `تحديث جديد متوفر v${availableUpdate.latestVersion}`, `Update Available v${availableUpdate.latestVersion}`)}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--m-text-secondary)', marginTop: 1 }}>
+                  {mt(isRtl, 'اضغط لتثبيت التحسينات الأمنية والسرعة', 'Tap to install speed & security upgrades')}
+                </div>
+              </div>
+              <MobileStatusPill tone="success">
+                {mt(isRtl, 'تحديث', 'Update')}
+              </MobileStatusPill>
+            </button>
+          )}
+
+          {mountedTabs.home && (
+            <div
+              key="home"
+              hidden={activeTab !== 'home'}
+              className={activeTab === 'home' && !liteMode ? 'm-fade-in' : undefined}
+              style={{ display: activeTab === 'home' ? 'block' : 'none', contain: 'layout style' }}
+            >
+              <MobileHome {...childProps} />
+            </div>
+          )}
+
+          {mountedTabs.backup && (
+            <div
+              key="backup"
+              hidden={activeTab !== 'backup'}
+              className={activeTab === 'backup' && !liteMode ? 'm-fade-in' : undefined}
+              style={{ display: activeTab === 'backup' ? 'block' : 'none', contain: 'layout style' }}
+            >
+              <MobileAutoBackup {...childProps} />
+            </div>
+          )}
+
+          {mountedTabs.files && (
+            <div
+              key="files"
+              hidden={activeTab !== 'files'}
+              className={activeTab === 'files' && !liteMode ? 'm-fade-in' : undefined}
+              style={{ display: activeTab === 'files' ? 'block' : 'none', contain: 'layout style' }}
+            >
+              <MobileCloudExplorer {...childProps} />
+            </div>
+          )}
+
+          {mountedTabs.share && (
+            <div
+              key="share"
+              hidden={activeTab !== 'share'}
+              className={activeTab === 'share' && !liteMode ? 'm-fade-in' : undefined}
+              style={{ display: activeTab === 'share' ? 'block' : 'none', contain: 'layout style' }}
+            >
+              <MobileShareReceiver {...childProps} />
+            </div>
+          )}
+
+          {mountedTabs.settings && (
+            <div
+              key="settings"
+              hidden={activeTab !== 'settings'}
+              className={activeTab === 'settings' && !liteMode ? 'm-fade-in' : undefined}
+              style={{ display: activeTab === 'settings' ? 'block' : 'none', contain: 'layout style' }}
+            >
+              <MobileSettings {...childProps} />
+            </div>
+          )}
         </div>
       </main>
 
-      {/* ── Biometric & PIN Lock Overlay ─────────────────────────────────── */}
-      {isLocked && (
-        <div style={{
-          position: 'fixed', inset: 0, zIndex: 100,
-          background: isDark ? '#05070f' : '#f8fafc',
-          display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-          padding: '24px 20px', textAlign: 'center', overflowY: 'auto',
-        }}>
-          {/* Lock Brand Icon */}
-          <div style={{
-            width: 72, height: 72, borderRadius: '50%',
-            background: pinSuccess
-              ? 'linear-gradient(135deg, #059669, #10b981)'
-              : pinError
-              ? 'linear-gradient(135deg, #dc2626, #ef4444)'
-              : 'linear-gradient(135deg, #1d4ed8, #7c3aed)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            marginBottom: 16,
-            boxShadow: pinSuccess
-              ? '0 0 30px rgba(16,185,129,0.6)'
-              : pinError
-              ? '0 0 30px rgba(239,68,68,0.6)'
-              : '0 0 30px rgba(59,130,246,0.45)',
-            animation: isAuthenticating ? 'pulseGlow 1.2s infinite' : pinError ? 'pinShake 0.4s ease' : 'none',
-            transition: 'all 0.3s ease',
-          }}>
-            {pinSuccess ? (
-              <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="#fff" strokeWidth="2.5">
-                <polyline points="20 6 9 17 4 12"/>
-              </svg>
-            ) : (
-              <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="#fff" strokeWidth="2">
-                <path d="M12 2c1.5 0 3 .5 4 1.5l4 4-2 2-4-4-4 4-2-2 4-4A5 5 0 0 1 12 2z"/><ellipse cx="12" cy="17" rx="4" ry="3"/><path d="M9 17v-2a3 3 0 0 1 6 0v2"/>
-              </svg>
-            )}
-          </div>
-
-          <h2 style={{ fontSize: 19, fontWeight: 900, margin: '0 0 6px', color: colors.text }}>
-            {isRtl ? 'AuraSync مقفل للحماية' : 'AuraSync Secured Vault'}
-          </h2>
-          <p style={{ fontSize: 12, color: colors.textMuted, maxWidth: 300, lineHeight: 1.5, margin: '0 0 16px' }}>
-            {isRtl ? 'المس مستشعر البصمة أو أدخل رمز PIN المكون من 4 أرقام' : 'Touch fingerprint sensor or enter 4-digit PIN'}
-          </p>
-
-          {/* Biometric trigger button */}
-          <button
-            onClick={handleUnlockBiometric}
-            disabled={isAuthenticating}
-            style={{
-              padding: '10px 22px', borderRadius: 14,
-              background: isAuthenticating
-                ? 'rgba(59,130,246,0.2)'
-                : isDark ? 'rgba(59,130,246,0.14)' : 'rgba(37,99,235,0.08)',
-              border: '1px solid rgba(59,130,246,0.35)',
-              color: colors.accent, fontSize: 13, fontWeight: 700,
-              cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 8,
-              marginBottom: 16, transition: 'all 0.2s',
-            }}
-          >
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2"
-              style={{ animation: isAuthenticating ? 'mhSpin 1s linear infinite' : 'none' }}>
-              <path d="M12 2c1.5 0 3 .5 4 1.5l4 4-2 2-4-4-4 4-2-2 4-4A5 5 0 0 1 12 2z"/><ellipse cx="12" cy="17" rx="4" ry="3"/><path d="M9 17v-2a3 3 0 0 1 6 0v2"/>
-            </svg>
-            <span>
-              {isAuthenticating
-                ? (isRtl ? 'جاري التحقق من البصمة...' : 'Scanning biometrics…')
-                : (isRtl ? 'المس البصمة / Face ID للفتح' : 'Scan Fingerprint / Face ID')}
-            </span>
-          </button>
-
-          {/* Feedback messages */}
-          {bioError && (
-            <div style={{
-              color: '#ef4444', fontSize: 12, fontWeight: 700, marginBottom: 12,
-              padding: '6px 14px', borderRadius: 10, background: 'rgba(239,68,68,0.1)',
-              animation: 'pinShake 0.4s ease',
-            }}>
-              {isRtl ? '❌ لم يتم التعرف على البصمة أو تم الإلغاء! أدخل رمز PIN' : '❌ Biometric not recognized or cancelled! Use PIN'}
-            </div>
-          )}
-
-          {pinError && (
-            <div style={{
-              color: '#ef4444', fontSize: 12, fontWeight: 700, marginBottom: 12,
-              padding: '6px 14px', borderRadius: 10, background: 'rgba(239,68,68,0.1)',
-              animation: 'pinShake 0.4s ease',
-            }}>
-              {isRtl ? '❌ رمز PIN غير صحيح! حاول مجدداً' : '❌ Incorrect PIN! Try again'}
-            </div>
-          )}
-
-          {/* 4 PIN Indicator Dots */}
-          <div style={{
-            display: 'flex', gap: 16, justifyContent: 'center', marginBottom: 20,
-            animation: pinError ? 'pinShake 0.4s ease' : 'none',
-          }}>
-            {[0, 1, 2, 3].map((idx) => {
-              const isFilled = enteredPin.length > idx;
-              return (
-                <div
-                  key={idx}
-                  style={{
-                    width: 14, height: 14, borderRadius: '50%',
-                    border: `2px solid ${pinSuccess ? '#10b981' : pinError ? '#ef4444' : isFilled ? colors.accent : colors.border}`,
-                    background: pinSuccess ? '#10b981' : pinError ? '#ef4444' : isFilled ? colors.accent : 'transparent',
-                    boxShadow: isFilled ? `0 0 10px ${pinSuccess ? '#10b981' : pinError ? '#ef4444' : colors.accent}` : 'none',
-                    transform: isFilled ? 'scale(1.2)' : 'scale(1)',
-                    transition: 'all 0.15s ease',
-                  }}
-                />
-              );
-            })}
-          </div>
-
-          {/* 12-Key Numeric Keypad */}
-          <div style={{
-            display: 'grid', gridTemplateColumns: 'repeat(3, 64px)', gap: 12,
-            justifyContent: 'center', marginBottom: 16,
-          }}>
-            {[
-              { val: '1', sub: '' },
-              { val: '2', sub: 'ABC' },
-              { val: '3', sub: 'DEF' },
-              { val: '4', sub: 'GHI' },
-              { val: '5', sub: 'JKL' },
-              { val: '6', sub: 'MNO' },
-              { val: '7', sub: 'PQRS' },
-              { val: '8', sub: 'TUV' },
-              { val: '9', sub: 'WXYZ' },
-              { val: 'bio', isBio: true },
-              { val: '0', sub: '+' },
-              { val: 'back', isBack: true },
-            ].map(({ val, sub, isBio, isBack }, i) => {
-              if (isBio) {
-                return (
-                  <button
-                    key={i}
-                    onClick={handleUnlockBiometric}
-                    title={isRtl ? 'مسح البصمة' : 'Scan fingerprint'}
-                    style={{
-                      width: 64, height: 64, borderRadius: '50%',
-                      background: isDark ? 'rgba(59,130,246,0.1)' : 'rgba(37,99,235,0.06)',
-                      border: '1px solid rgba(59,130,246,0.25)',
-                      color: colors.accent,
-                      display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      cursor: 'pointer', outline: 'none', transition: 'transform 0.1s',
-                    }}
-                    onMouseDown={e => e.currentTarget.style.transform = 'scale(0.92)'}
-                    onMouseUp={e => e.currentTarget.style.transform = 'scale(1)'}
-                  >
-                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2">
-                      <path d="M12 2c1.5 0 3 .5 4 1.5l4 4-2 2-4-4-4 4-2-2 4-4A5 5 0 0 1 12 2z"/><ellipse cx="12" cy="17" rx="4" ry="3"/><path d="M9 17v-2a3 3 0 0 1 6 0v2"/>
-                    </svg>
-                  </button>
-                );
-              }
-              if (isBack) {
-                return (
-                  <button
-                    key={i}
-                    onClick={handleBackspace}
-                    title={isRtl ? 'مسح رقم' : 'Backspace'}
-                    style={{
-                      width: 64, height: 64, borderRadius: '50%',
-                      background: 'transparent',
-                      border: `1px solid ${colors.border}`,
-                      color: colors.textMuted,
-                      display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      cursor: 'pointer', outline: 'none', transition: 'transform 0.1s',
-                    }}
-                    onMouseDown={e => e.currentTarget.style.transform = 'scale(0.92)'}
-                    onMouseUp={e => e.currentTarget.style.transform = 'scale(1)'}
-                  >
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2">
-                      <path d="M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z"/>
-                      <line x1="18" y1="9" x2="12" y2="15"/><line x1="12" y1="9" x2="18" y2="15"/>
-                    </svg>
-                  </button>
-                );
-              }
-              return (
-                <button
-                  key={i}
-                  onClick={() => handleDigitPress(val)}
-                  style={{
-                    width: 64, height: 64, borderRadius: '50%',
-                    background: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)',
-                    border: `1px solid ${colors.border}`,
-                    color: colors.text,
-                    display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-                    cursor: 'pointer', outline: 'none', transition: 'transform 0.1s',
-                  }}
-                  onMouseDown={e => e.currentTarget.style.transform = 'scale(0.92)'}
-                  onMouseUp={e => e.currentTarget.style.transform = 'scale(1)'}
-                >
-                  <span style={{ fontSize: 20, fontWeight: 700, lineHeight: 1 }}>{val}</span>
-                  {sub && (
-                    <span style={{ fontSize: 8, fontWeight: 600, color: colors.textMuted, letterSpacing: 1, marginTop: 2 }}>
-                      {sub}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          <div style={{ fontSize: 11, color: colors.textMuted }}>
-            {isRtl ? 'الرمز الافتراضي: 1234 (يمكن تغييره من الإعدادات)' : 'Default PIN: 1234 (Changeable in Settings)'}
-          </div>
-        </div>
-      )}
-
-      {/* ── First-Launch Permission Prompt Modal ──────────────────────────── */}
-      {showPermPrompt && !isLocked && (
-        <div style={{
-          position: 'fixed', inset: 0, zIndex: 90,
-          background: 'rgba(0,0,0,0.75)',
-          display: 'flex', alignItems: 'flex-end', justifyContent: 'center',
-        }}>
-          <div style={{
-            width: '100%', maxWidth: 480,
-            background: colors.surface,
-            borderTopLeftRadius: 28, borderTopRightRadius: 28,
-            padding: '24px 20px',
-            border: `1px solid ${colors.border}`,
-            boxShadow: '0 -8px 28px rgba(0,0,0,0.4)',
-            animation: liteMode ? 'none' : 'slideUpSheet 0.24s ease-out both',
-          }}>
-            <div style={{ width: 40, height: 4, borderRadius: 99, background: colors.border, margin: '0 auto 16px' }}/>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
-              <div style={{
-                width: 44, height: 44, borderRadius: 14,
-                background: colors.accentLight,
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-              }}>
-                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke={colors.accent} strokeWidth="2">
-                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-                </svg>
-              </div>
-              <div>
-                <h3 style={{ fontSize: 16, fontWeight: 800, margin: 0, color: colors.text }}>
-                  {isRtl ? 'أذونات التخزين والملفات' : 'Storage & File Permissions'}
-                </h3>
-                <span style={{ fontSize: 11, color: colors.textMuted }}>
-                  {isRtl ? 'مطلوبة لمزامنة الصور وإدارة مجلد aurasync-mobile' : 'Required to backup photos & sync cloud storage'}
-                </span>
-              </div>
-            </div>
-            <div style={{
-              background: isDark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)',
-              borderRadius: 16, padding: '12px 14px', marginBottom: 20,
-              fontSize: 12, color: colors.textMuted, lineHeight: 1.6,
-            }}>
-              {isRtl
-                ? 'يحتاج التطبيق للوصول إلى ذاكرة الهاتف والصور والفيديوهات ليتمكن من حفظها في السحابة وإخلاء المساحة عند الطلب مع حمايتها بسياسة عدم الحذف.'
-                : 'AuraSync needs file & storage access to backup photos & videos to aurasync-mobile and free up storage when requested.'}
-            </div>
-            <button
-              onClick={handleGrantPermissions}
-              style={{
-                width: '100%', padding: '14px', borderRadius: 16,
-                background: 'linear-gradient(135deg, #2563eb, #3b82f6)',
-                border: 'none', color: '#fff', fontSize: 14, fontWeight: 700,
-                cursor: 'pointer', boxShadow: '0 4px 16px rgba(37,99,235,0.3)',
-              }}
-            >
-              {isRtl ? 'منح الأذونات ومتابعة ✓' : 'Grant Permissions & Continue ✓'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* ── Toast Alert ──────────────────────────────────────────────────── */}
-      {toast && (
-        <div style={{
-          position: 'fixed', bottom: 90, left: 16, right: 16, zIndex: 70,
-          maxWidth: 448, margin: '0 auto',
-          display: 'flex', alignItems: 'center', gap: 10,
-          padding: '12px 16px', borderRadius: 16,
-          background: toastBg[toast.type] || toastBg.info,
-          border: `1px solid ${toastBorder[toast.type] || toastBorder.info}`,
-          boxShadow: '0 6px 20px rgba(0,0,0,0.35)',
-          animation: liteMode ? 'none' : 'slideUpSheet 0.2s ease-out',
-        }}>
-          <div style={{
-            width: 8, height: 8, borderRadius: '50%',
-            background: toastColor[toast.type] || toastColor.info,
-            flexShrink: 0,
-          }}/>
-          <span style={{ fontSize: 13, fontWeight: 600, color: toastColor[toast.type] || toastColor.info, flex: 1 }}>
-            {toast.msg}
-          </span>
-        </div>
-      )}
-
-      {/* ── Bottom Navigation Bar ────────────────────────────────────────── */}
-      <nav style={{
-        position: 'fixed', bottom: 0, left: 0, right: 0, zIndex: 40,
-        maxWidth: 480, margin: '0 auto',
-        background: colors.navBg,
-        borderTop: `1px solid ${colors.border}`,
-        paddingBottom: 'env(safe-area-inset-bottom, 6px)',
-      }}>
-        <div style={{ display: 'flex', alignItems: 'stretch', justifyContent: 'space-around', padding: '6px 12px' }}>
-          {tabs.map(({ id, ar, en, Icon }) => {
+      {/* ── Thumb-Ergonomic Bottom Navigation Bar ────────────────────────── */}
+      <nav
+        aria-label={mt(isRtl, 'التنقل الرئيسي', 'Primary Navigation')}
+        style={{
+          position: 'fixed',
+          bottom: 0,
+          left: 0,
+          right: 0,
+          zIndex: 40,
+          background: 'var(--m-bg-chrome)',
+          borderTop: '1px solid var(--m-border-subtle)',
+          paddingBottom: 'max(8px, env(safe-area-inset-bottom))',
+        }}
+      >
+        <div
+          style={{
+            maxWidth: 480,
+            margin: '0 auto',
+            display: 'flex',
+            alignItems: 'stretch',
+            justifyContent: 'space-around',
+            gap: 4,
+            padding: '6px 10px 0',
+            boxSizing: 'border-box',
+          }}
+        >
+          {tabs.map(({ id, ar, en, Icon, badge }) => {
             const isActive = activeTab === id;
-            const isPressed = pressedTab === id;
+            const badgeText = badge > 99 ? '99+' : badge;
             return (
               <button
                 key={id}
+                type="button"
                 onClick={() => handleTabChange(id)}
+                aria-current={isActive ? 'page' : undefined}
+                className="m-press"
                 style={{
-                  position: 'relative', display: 'flex', flexDirection: 'column',
-                  alignItems: 'center', justifyContent: 'center',
-                  flex: 1, minHeight: 56, padding: '4px 6px', borderRadius: 16,
-                  background: isActive ? colors.accentLight : 'transparent',
-                  border: 'none', cursor: 'pointer',
-                  color: isActive ? colors.accent : colors.textMuted,
-                  transform: isPressed ? 'scale(0.9)' : 'scale(1)',
-                  transition: 'all 0.18s cubic-bezier(0.16,1,0.3,1)',
-                  outline: 'none',
+                  position: 'relative',
+                  flex: 1,
+                  minWidth: 0,
+                  minHeight: 56,
+                  padding: '6px 4px',
+                  borderRadius: 14,
+                  background: isActive ? 'var(--m-accent-soft)' : 'transparent',
+                  border: 'none',
+                  color: isActive ? 'var(--m-accent)' : 'var(--m-text-muted)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 4,
+                  cursor: 'pointer',
                 }}
               >
-                {/* Active indicator dot */}
-                {isActive && (
-                  <div style={{
-                    position: 'absolute', top: 4, left: '50%', transform: 'translateX(-50%)',
-                    width: 4, height: 4, borderRadius: '50%',
-                    background: colors.accent,
-                    boxShadow: `0 0 6px ${colors.accent}`,
-                  }}/>
-                )}
-                <Icon active={isActive} />
-                <span style={{
-                  marginTop: 3, fontSize: 11, fontWeight: isActive ? 800 : 500,
-                  color: isActive ? colors.accent : colors.textMuted,
-                }}>
-                  {isRtl ? ar : en}
+                <div style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <Icon active={isActive} />
+                  {badge > 0 && (
+                    <span
+                      className="m-tabular"
+                      dir="ltr"
+                      style={{
+                        position: 'absolute',
+                        top: -5,
+                        insetInlineEnd: -12,
+                        minWidth: 18,
+                        height: 16,
+                        padding: '0 4px',
+                        borderRadius: 999,
+                        background: 'var(--m-accent)',
+                        color: '#ffffff',
+                        fontSize: 10,
+                        fontWeight: 800,
+                        lineHeight: '16px',
+                        textAlign: 'center',
+                        boxSizing: 'border-box',
+                        border: '1.5px solid var(--m-bg-surface)',
+                      }}
+                    >
+                      {badgeText}
+                    </span>
+                  )}
+                </div>
+
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: isActive ? 700 : 600,
+                    lineHeight: 1.15,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    maxWidth: '100%',
+                    color: isActive ? 'var(--m-accent)' : 'var(--m-text-secondary)',
+                  }}
+                >
+                  {mt(isRtl, ar, en)}
                 </span>
               </button>
             );
@@ -788,30 +965,497 @@ export default function MobileApp({
         </div>
       </nav>
 
-      {/* ── Keyframe Animations ───────────────────────────────────────────── */}
-      <style>{`
-        @keyframes pageFadeIn {
-          from { opacity: 0; transform: translateY(8px); }
-          to   { opacity: 1; transform: translateY(0); }
+      {/* ── Timer-Safe Toast Stack ───────────────────────────────────────── */}
+      {toast && (
+        <div
+          key={toast.id}
+          role="status"
+          aria-live="polite"
+          onClick={() => setToast(null)}
+          className={!liteMode ? 'm-fade-in' : undefined}
+          style={{
+            position: 'fixed',
+            bottom: 'calc(82px + env(safe-area-inset-bottom, 0px))',
+            left: 16,
+            right: 16,
+            maxWidth: 448,
+            margin: '0 auto',
+            zIndex: 75,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '12px 14px',
+            borderRadius: 16,
+            background: 'var(--m-bg-surface)',
+            border: `1px solid ${toastTone.border}`,
+            boxShadow: 'var(--m-shadow-sheet)',
+            cursor: 'pointer',
+            boxSizing: 'border-box',
+          }}
+        >
+          <span
+            aria-hidden="true"
+            style={{
+              width: 9,
+              height: 9,
+              borderRadius: '50%',
+              background: toastTone.color,
+              flexShrink: 0,
+            }}
+          />
+          <span
+            style={{
+              flex: 1,
+              minWidth: 0,
+              fontSize: 13,
+              fontWeight: 600,
+              lineHeight: 1.45,
+              color: 'var(--m-text-primary)',
+              textAlign: 'start',
+            }}
+          >
+            {toast.msg}
+          </span>
+        </div>
+      )}
+
+      {/* ── First-Launch Permissions Bottom Sheet ────────────────────────── */}
+      <MobileBottomSheet
+        open={showPermPrompt && !isLocked}
+        onClose={handleDismissPermissions}
+        title={mt(isRtl, 'أذونات التخزين والوسائط', 'Storage & Media Permissions')}
+        subtitle={mt(isRtl, 'مطلوبة للنسخ الاحتياطي وإدارة مجلد aurasync-mobile', 'Required to back up photos and manage aurasync-mobile')}
+        closeLabel={mt(isRtl, 'إغلاق', 'Close')}
+        footer={
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <MobileButton variant="primary" fullWidth onClick={handleGrantPermissions}>
+              {mt(isRtl, 'منح الأذونات والمتابعة', 'Grant Permissions & Continue')}
+            </MobileButton>
+            <MobileButton variant="ghost" fullWidth onClick={handleDismissPermissions}>
+              {mt(isRtl, 'لاحقاً', 'Later')}
+            </MobileButton>
+          </div>
         }
-        @keyframes slideUpSheet {
-          from { opacity: 0; transform: translateY(20px); }
-          to   { opacity: 1; transform: translateY(0); }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div
+            className="m-card"
+            style={{
+              padding: '12px 14px',
+              background: 'var(--m-bg-surface-2)',
+              fontSize: 12.5,
+              lineHeight: 1.6,
+              color: 'var(--m-text-secondary)',
+              textAlign: 'start',
+            }}
+          >
+            {mt(
+              isRtl,
+              'يحتاج AuraSync إذن الوصول إلى الصور والفيديوهات والملفات لرفعها إلى سحابتك مع تطبيق سياسة عدم الحذف.',
+              'AuraSync needs access to photos, videos, and files to upload them safely to your cloud with zero-delete protection.'
+            )}
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            {[
+              { ar: 'الصور والفيديو', en: 'Photos & Video' },
+              { ar: 'الصوتيات', en: 'Voice & Audio' },
+              { ar: 'تخزين الجهاز', en: 'Device Storage' },
+              { ar: 'الإشعارات', en: 'Notifications' },
+            ].map((item, idx) => (
+              <div
+                key={idx}
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: 12,
+                  background: 'var(--m-bg-surface-2)',
+                  border: '1px solid var(--m-border-subtle)',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: 'var(--m-text-primary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--m-accent)', flexShrink: 0 }} />
+                <span>{mt(isRtl, item.ar, item.en)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </MobileBottomSheet>
+
+      {/* ── In-App APK Update Bottom Sheet ───────────────────────────────── */}
+      <MobileBottomSheet
+        open={showUpdateSheet && Boolean(availableUpdate) && !isLocked}
+        onClose={() => {
+          setShowUpdateSheet(false);
+          setIsUpdating(false);
+        }}
+        title={
+          availableUpdate
+            ? mt(isRtl, `تحديث متوفر v${availableUpdate.latestVersion}`, `Update v${availableUpdate.latestVersion}`)
+            : ''
         }
-        @keyframes pulseGlow {
-          0%, 100% { transform: scale(1); opacity: 1; }
-          50%      { transform: scale(1.05); opacity: 0.85; }
+        subtitle={mt(isRtl, 'تحسينات الأداء والأمان والرفع المشفّر', 'Performance, security, and transfer upgrades')}
+        closeLabel={mt(isRtl, 'إغلاق', 'Close')}
+        footer={
+          isUpdating ? (
+            <MobileButton
+              variant="secondary"
+              fullWidth
+              onClick={() => {
+                setShowUpdateSheet(false);
+                setIsUpdating(false);
+              }}
+            >
+              {mt(isRtl, 'إخفاء في الخلفية', 'Hide')}
+            </MobileButton>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.6fr', gap: 10 }}>
+              <MobileButton variant="secondary" onClick={() => setShowUpdateSheet(false)}>
+                {mt(isRtl, 'لاحقاً', 'Later')}
+              </MobileButton>
+              <MobileButton
+                variant="primary"
+                onClick={() => {
+                  triggerHaptic(25);
+                  setIsUpdating(true);
+                  setUpdateProgress(10);
+                  setUpdateStatus(mt(isRtl, 'بدء التنزيل...', 'Starting download…'));
+                  mobileEngine.triggerUpdateInstallation?.(
+                    availableUpdate,
+                    (prog) => {
+                      const pct = typeof prog === 'number' ? Math.round(prog) : Math.round(prog?.percent ?? 15);
+                      setUpdateProgress(pct);
+                      setUpdateStatus(mt(isRtl, `جاري التنزيل: ${pct}%`, `Downloading: ${pct}%`));
+                    },
+                    () => {
+                      setUpdateProgress(100);
+                      setIsUpdating(false);
+                      setUpdateStatus(mt(isRtl, '✓ اكتمل التنزيل! جاري فتح التثبيت...', '✓ Downloaded! Opening installer…'));
+                    },
+                    (err) => {
+                      setIsUpdating(false);
+                      setUpdateStatus(err?.message || mt(isRtl, 'تعذر التنزيل التلقائي', 'Download error'));
+                    }
+                  );
+                }}
+              >
+                {mt(isRtl, 'تحديث الآن', 'Update Now')}
+              </MobileButton>
+            </div>
+          )
         }
-        @keyframes pinShake {
-          0%, 100% { transform: translateX(0); }
-          20%, 60% { transform: translateX(-8px); }
-          40%, 80% { transform: translateX(8px); }
-        }
-        @keyframes mhSpin {
-          from { transform: rotate(0deg); }
-          to   { transform: rotate(360deg); }
-        }
-      `}</style>
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {availableUpdate?.releaseNotes && (
+            <div
+              className="m-card"
+              style={{
+                padding: '12px 14px',
+                background: 'var(--m-bg-surface-2)',
+                fontSize: 12.5,
+                lineHeight: 1.6,
+                color: 'var(--m-text-secondary)',
+                whiteSpace: 'pre-wrap',
+                textAlign: 'start',
+              }}
+            >
+              {availableUpdate.releaseNotes}
+            </div>
+          )}
+          {(isUpdating || updateStatus) && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {updateProgress != null && <MobileProgressBar value={updateProgress} />}
+              <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--m-accent)', textAlign: 'center' }}>
+                {updateStatus}
+              </div>
+            </div>
+          )}
+        </div>
+      </MobileBottomSheet>
+
+      {/* ── Biometric & PIN Lock Overlay ─────────────────────────────────── */}
+      {isLocked && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={mt(isRtl, 'قفل الحماية', 'Security Lock')}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 100,
+            background: 'var(--m-bg-canvas)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            overflowY: 'auto',
+            paddingTop: 'max(24px, env(safe-area-inset-top))',
+            paddingBottom: 'max(24px, env(safe-area-inset-bottom))',
+            paddingInline: 20,
+            boxSizing: 'border-box',
+          }}
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: 340,
+              margin: 'auto 0',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              textAlign: 'center',
+            }}
+          >
+            {/* Status Emblem */}
+            <div
+              className={pinError ? 'm-pin-shake' : undefined}
+              style={{
+                width: 68,
+                height: 68,
+                borderRadius: 22,
+                background: pinSuccess
+                  ? 'var(--m-success)'
+                  : pinError
+                  ? 'var(--m-danger)'
+                  : 'var(--m-accent-grad)',
+                color: '#ffffff',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                marginBottom: 16,
+                boxShadow: 'var(--m-shadow-cta)',
+                transition: 'background-color 180ms ease',
+              }}
+            >
+              {pinSuccess ? (
+                <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <polyline points="20 6 9 17 4 12" />
+                </svg>
+              ) : (
+                <FingerprintIcon size={32} />
+              )}
+            </div>
+
+            <h2 style={{ margin: '0 0 6px', fontSize: 19, fontWeight: 800, color: 'var(--m-text-primary)', lineHeight: 1.3 }}>
+              {mt(isRtl, 'AuraSync محمي بالقفل', 'AuraSync Locked')}
+            </h2>
+            <p style={{ margin: '0 0 18px', fontSize: 12.5, lineHeight: 1.55, color: 'var(--m-text-secondary)', maxWidth: 280 }}>
+              {mt(
+                isRtl,
+                `المس مستشعر البصمة أو أدخل رمز PIN (${pinLength} أرقام)`,
+                `Use fingerprint unlock or enter your ${pinLength}-digit PIN`
+              )}
+            </p>
+
+            {/* Biometric Trigger Button */}
+            <MobileButton
+              variant="secondary"
+              loading={isAuthenticating}
+              onClick={handleUnlockBiometric}
+              style={{
+                marginBottom: 18,
+                borderColor: 'var(--m-accent-border)',
+                background: 'var(--m-accent-soft)',
+                color: 'var(--m-accent)',
+              }}
+            >
+              {!isAuthenticating && <FingerprintIcon size={18} />}
+              <span>
+                {isAuthenticating
+                  ? mt(isRtl, 'جاري التحقق...', 'Scanning biometrics…')
+                  : mt(isRtl, 'المس البصمة / Face ID', 'Unlock with Biometrics')}
+              </span>
+            </MobileButton>
+
+            {/* Error Banner */}
+            {(bioError || pinError) && (
+              <div
+                role="alert"
+                className="m-pin-shake"
+                style={{
+                  marginBottom: 14,
+                  padding: '8px 14px',
+                  borderRadius: 12,
+                  background: 'var(--m-danger-soft)',
+                  border: '1px solid var(--m-danger-border)',
+                  color: 'var(--m-danger)',
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                }}
+              >
+                {pinError
+                  ? mt(isRtl, 'رمز PIN غير صحيح، حاول مجدداً', 'Incorrect PIN. Please try again.')
+                  : mt(isRtl, 'لم يتم التحقق من البصمة، استخدم رمز PIN', 'Biometric not recognized. Use PIN.')}
+              </div>
+            )}
+
+            {/* Dynamic PIN Dots (4–6+ digits) */}
+            <div
+              dir="ltr"
+              className={pinError ? 'm-pin-shake' : undefined}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: pinLength > 5 ? 12 : 16,
+                marginBottom: 22,
+              }}
+            >
+              {Array.from({ length: pinLength }).map((_, idx) => {
+                const isFilled = enteredPin.length > idx;
+                const dotColor = pinSuccess
+                  ? 'var(--m-success)'
+                  : pinError
+                  ? 'var(--m-danger)'
+                  : isFilled
+                  ? 'var(--m-accent)'
+                  : 'transparent';
+                const borderColor = pinSuccess
+                  ? 'var(--m-success)'
+                  : pinError
+                  ? 'var(--m-danger)'
+                  : isFilled
+                  ? 'var(--m-accent)'
+                  : 'var(--m-border-strong)';
+                return (
+                  <div
+                    key={idx}
+                    style={{
+                      width: 14,
+                      height: 14,
+                      borderRadius: '50%',
+                      border: `2px solid ${borderColor}`,
+                      background: dotColor,
+                      transform: isFilled ? 'scale(1.16)' : 'scale(1)',
+                      transition: 'transform 130ms var(--m-ease), background-color 130ms ease, border-color 130ms ease',
+                    }}
+                  />
+                );
+              })}
+            </div>
+
+            {/* 12-Key Numeric Keypad */}
+            <div
+              dir="ltr"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, 66px)',
+                gap: 12,
+                justifyContent: 'center',
+                marginBottom: 16,
+              }}
+            >
+              {[
+                { val: '1', sub: '' },
+                { val: '2', sub: 'ABC' },
+                { val: '3', sub: 'DEF' },
+                { val: '4', sub: 'GHI' },
+                { val: '5', sub: 'JKL' },
+                { val: '6', sub: 'MNO' },
+                { val: '7', sub: 'PQRS' },
+                { val: '8', sub: 'TUV' },
+                { val: '9', sub: 'WXYZ' },
+                { val: 'bio', isBio: true },
+                { val: '0', sub: '+' },
+                { val: 'back', isBack: true },
+              ].map(({ val, sub, isBio, isBack }) => {
+                if (isBio) {
+                  return (
+                    <button
+                      key="bio"
+                      type="button"
+                      onClick={handleUnlockBiometric}
+                      aria-label={mt(isRtl, 'مسح البصمة', 'Scan biometrics')}
+                      className="m-press"
+                      style={{
+                        width: 66,
+                        height: 66,
+                        borderRadius: '50%',
+                        background: 'var(--m-accent-soft)',
+                        border: '1px solid var(--m-accent-border)',
+                        color: 'var(--m-accent)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <FingerprintIcon size={24} />
+                    </button>
+                  );
+                }
+
+                if (isBack) {
+                  return (
+                    <button
+                      key="back"
+                      type="button"
+                      onClick={handleBackspace}
+                      aria-label={mt(isRtl, 'مسح رقم', 'Backspace')}
+                      className="m-press"
+                      style={{
+                        width: 66,
+                        height: 66,
+                        borderRadius: '50%',
+                        background: 'transparent',
+                        border: '1px solid var(--m-border-subtle)',
+                        color: 'var(--m-text-secondary)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z" />
+                        <line x1="18" y1="9" x2="12" y2="15" />
+                        <line x1="12" y1="9" x2="18" y2="15" />
+                      </svg>
+                    </button>
+                  );
+                }
+
+                return (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => handleDigitPress(val)}
+                    className="m-press m-tabular"
+                    style={{
+                      width: 66,
+                      height: 66,
+                      borderRadius: '50%',
+                      background: 'var(--m-bg-surface)',
+                      border: '1px solid var(--m-border-subtle)',
+                      color: 'var(--m-text-primary)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span style={{ fontSize: 21, fontWeight: 700, lineHeight: 1 }}>{val}</span>
+                    {sub && (
+                      <span style={{ fontSize: 9, fontWeight: 600, color: 'var(--m-text-muted)', letterSpacing: 1, marginTop: 2 }}>
+                        {sub}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {!hasCustomPin && (
+              <div style={{ fontSize: 12, color: 'var(--m-text-muted)', fontWeight: 500 }}>
+                {mt(isRtl, 'الرمز الافتراضي: 1234 (غيّره من الإعدادات)', 'Default PIN: 1234 (Changeable in Settings)')}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

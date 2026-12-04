@@ -134,11 +134,19 @@ while ((jm = jsInterfaceRegex.exec(javaCode)) !== null) {
 }
 console.log(`[ANDROID JAVA BRIDGE] Found ${javaBridgeMethods.size} @JavascriptInterface methods in MainActivity.java:`, [...javaBridgeMethods]);
 
-const mobileFiles = getFiles(path.join(rootDir, 'src', 'components', 'mobile'));
+const mobileFiles = [
+  ...getFiles(path.join(rootDir, 'src', 'components', 'mobile')),
+  ...getFiles(path.join(rootDir, 'src', 'mobile'))
+];
+const errorBoundaryPath = path.join(rootDir, 'src', 'components', 'ErrorBoundary.jsx');
+if (fs.existsSync(errorBoundaryPath)) {
+  mobileFiles.push(errorBoundaryPath);
+}
+
 const mobileCalls = new Map();
 const missingJavaMethods = [];
 
-const mobileBridgeRegex = /(?:window\.)?AuraSyncAndroid\.([a-zA-Z0-9_]+)\s*\(/g;
+const mobileBridgeRegex = /(?:window\.)?AuraSyncAndroid\??\.([a-zA-Z0-9_]+)(?:\?\.)?\s*\(/g;
 for (const file of mobileFiles) {
   const content = fs.readFileSync(file, 'utf8');
   let match;
@@ -154,10 +162,15 @@ for (const file of mobileFiles) {
   }
 }
 
-console.log(`[MOBILE FRONTEND] Found ${mobileCalls.size} AuraSyncAndroid calls in mobile components:`, [...mobileCalls.keys()]);
+const unusedJavaMethods = [...javaBridgeMethods].filter((m) => !mobileCalls.has(m));
+console.log(`[MOBILE FRONTEND & ENGINE] Found ${mobileCalls.size} AuraSyncAndroid calls across ${mobileFiles.length} files:`, [...mobileCalls.keys()]);
+if (unusedJavaMethods.length > 0) {
+  console.log(`[ANDROID JAVA BRIDGE] ${unusedJavaMethods.length} @JavascriptInterface methods currently unused by web/engine callers:`, unusedJavaMethods);
+}
 if (missingJavaMethods.length > 0) {
-  console.error('❌ CRITICAL: Mobile frontend calls Java methods that DO NOT EXIST in MainActivity.java:');
+  console.error('❌ CRITICAL: Mobile frontend/engine calls Java methods that DO NOT EXIST in MainActivity.java:');
   console.table(missingJavaMethods);
+  process.exitCode = 1;
 } else {
   console.log('✅ ALL Mobile bridge calls MATCH Java @JavascriptInterface implementations!');
 }

@@ -1,24 +1,36 @@
 /**
  * AuraSync Mobile Engine
- * Core engine for AuraSync Android APK & Mobile Web preview:
+ * Core engine for AuraSync Android APK & Mobile Web / iOS PWA:
  * - Real OAuth 2.0 + PKCE token exchange & refresh (Google Drive, OneDrive, Dropbox)
- * - Real REST cloud operations inside the dedicated "aurasync-mobile" cloud folder
- * - Salted SHA-256 PIN verification + true async BiometricPrompt / WebAuthn lock
+ * - Chunked / resumable uploads & paginated REST cloud operations in "aurasync-mobile"
+ * - Salted multi-round SHA-256 PIN (4-6 digits) + Android BiometricPrompt / WebAuthn lock
+ * - Persistent in-memory Share queue + upload failure tracking & retry
  * - Native Android APK self-updater via GitHub Releases & AuraSyncFileProvider
- * - Native Content URI share intake & upload queue
+ * - Local Android NotificationManager / Web Notification transfer alerts
  */
 
-const STORAGE_KEY_SETTINGS = 'aurasync_mobile_settings';
-const STORAGE_KEY_ACCOUNTS = 'aurasync_mobile_accounts';
-const STORAGE_KEY_FILES    = 'aurasync_mobile_uploaded_files';
-const STORAGE_KEY_STAGED   = 'aurasync_mobile_staged_share';
-const STORAGE_KEY_TOKENS   = 'aurasync_mobile_tokens';
-const STORAGE_KEY_PIN      = 'aurasync_mobile_pin_record';
+const STORAGE_KEY_SETTINGS  = 'aurasync_mobile_settings';
+const STORAGE_KEY_ACCOUNTS  = 'aurasync_mobile_accounts';
+const STORAGE_KEY_FILES     = 'aurasync_mobile_uploaded_files';
+const STORAGE_KEY_STAGED    = 'aurasync_mobile_staged_share';
+const STORAGE_KEY_FAILURES  = 'aurasync_mobile_upload_failures';
+const STORAGE_KEY_TOKENS    = 'aurasync_mobile_tokens';
+const STORAGE_KEY_PIN       = 'aurasync_mobile_pin_record';
 const STORAGE_KEY_OAUTH_CFG = 'aurasync_mobile_oauth_cfg';
-const STORAGE_KEY_PKCE_TMP = 'aurasync_mobile_web_pkce';
-const MOBILE_FOLDER_NAME   = 'aurasync-mobile';
-const MOBILE_PWA_URL       = 'https://samer20032020-dev.github.io/aurasync/mobile/';
-const GITHUB_RELEASES_API  = 'https://api.github.com/repos/samer20032020-dev/aurasync/releases?per_page=10';
+const STORAGE_KEY_PKCE_TMP  = 'aurasync_mobile_web_pkce';
+const STORAGE_KEY_WEBAUTHN  = 'aurasync_mobile_webauthn_cred';
+const STORAGE_KEY_PERMS_OK  = 'aurasync_mobile_perms_granted';
+
+const MOBILE_FOLDER_NAME    = 'aurasync-mobile';
+const MOBILE_PWA_URL        = 'https://samer20032020-dev.github.io/aurasync/mobile/';
+const GITHUB_RELEASES_API   = 'https://api.github.com/repos/samer20032020-dev/aurasync/releases?per_page=10';
+const PKCE_TTL_MS           = 10 * 60 * 1000;
+const PIN_KDF_ITERATIONS    = 10000;
+const CHUNKED_THRESHOLD     = 4 * 1024 * 1024;
+const GOOGLE_CHUNK_SIZE     = 4 * 1024 * 1024;    // 256 KiB multiple
+const ONEDRIVE_CHUNK_SIZE   = 320 * 1024 * 10;    // 320 KiB multiple (3.2 MiB)
+const DROPBOX_CHUNK_SIZE    = 4 * 1024 * 1024;
+const NATIVE_WAIT_TIMEOUT   = 60000;
 
 function detectLowEndDevice() {
   try {
@@ -31,6 +43,27 @@ function detectLowEndDevice() {
   return false;
 }
 
+function bytesToBase64Url(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToBytes(str) {
+  const pad = str.length % 4 === 0 ? '' : '='.repeat(4 - (str.length % 4));
+  const b64 = str.replace(/-/g, '+').replace(/_/g, '/') + pad;
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function encodeDropboxArg(arg) {
+  return JSON.stringify(arg).replace(/[^\x20-\x7E]/g, (ch) => {
+    return '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0');
+  });
+}
+
 async function createPkcePair() {
   const randomBytes = (len) => {
     const arr = new Uint8Array(len);
@@ -41,18 +74,13 @@ async function createPkcePair() {
     }
     return arr;
   };
-  const b64url = (bytes) => {
-    let s = '';
-    for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
-    return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  };
-  const verifier = b64url(randomBytes(32));
-  const state = b64url(randomBytes(16));
+  const verifier = bytesToBase64Url(randomBytes(32));
+  const state = bytesToBase64Url(randomBytes(16));
   let challenge = verifier;
   let method = 'plain';
   if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
-    challenge = b64url(new Uint8Array(digest));
+    challenge = bytesToBase64Url(new Uint8Array(digest));
     method = 'S256';
   }
   return { verifier, state, challenge, method };
@@ -116,6 +144,14 @@ function sha256HexSync(input) {
   return H.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');
 }
 
+function hashPinSync(salt, pin, iterations = PIN_KDF_ITERATIONS) {
+  let acc = sha256HexSync(`${salt}:${pin}:0`);
+  for (let i = 1; i < iterations; i++) {
+    acc = sha256HexSync(`${acc}:${salt}`);
+  }
+  return acc;
+}
+
 function compareSemver(a, b) {
   const pa = String(a || '0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
   const pb = String(b || '0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
@@ -126,20 +162,43 @@ function compareSemver(a, b) {
   return 0;
 }
 
+function sanitizeSettingsObject(obj) {
+  if (!obj || typeof obj !== 'object') return {};
+  const copy = { ...obj };
+  delete copy.securityPin;
+  delete copy.pin;
+  return copy;
+}
+
 class MobileEngine {
   constructor() {
-    this.listeners        = new Set();
-    this.settings         = this.loadSettings();
-    this.accounts         = this.loadAccounts();
-    this.tokens           = this.loadTokens();
-    this.uploadedFiles    = this.loadUploadedFiles();
-    this.stagedShareFiles = this.loadStagedShareFiles();
-    this.cachedUpdate     = null;
-    this.folderIdCache    = new Map();
+    this.listeners           = new Set();
+    this.queuedStartupEvents = [];
+    this.settings            = this.loadSettings();
+    this.accounts            = this.loadAccounts();
+    this.tokens              = this.loadTokens();
+    this.uploadedFiles       = this.loadUploadedFiles();
+    this.stagedShareFiles    = this.loadStagedShareFiles();
+    this.uploadFailures      = this.loadUploadFailures();
+    this.pickedFileMap       = new Map();
+    this.cachedUpdate        = null;
+    this.lastSyncError       = null;
+    this.folderIdCache       = new Map();
     this.nativeUploadWaiters = new Map();
-    this.isNative         = typeof window !== 'undefined' && Boolean(window.AuraSyncAndroid);
+    this.nativeDownloadWaiters = new Map();
+    this.isNative            = typeof window !== 'undefined' && Boolean(window.AuraSyncAndroid);
+    this.isOnline            = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
 
     if (typeof window !== 'undefined') {
+      window.addEventListener('online', () => {
+        this.isOnline = true;
+        this.notifyListeners('network_changed', { isOnline: true });
+      });
+      window.addEventListener('offline', () => {
+        this.isOnline = false;
+        this.notifyListeners('network_changed', { isOnline: false });
+      });
+
       window.onAuraSyncOAuthCallback = (payload) => {
         this.completeOAuthCallback(payload).catch((err) => {
           this.notifyListeners('auth_error', err.message || 'OAuth callback failed');
@@ -150,28 +209,50 @@ class MobileEngine {
         if (!result || !result.transferId) return;
         const waiter = this.nativeUploadWaiters.get(result.transferId);
         if (waiter) {
+          clearTimeout(waiter.timer);
           this.nativeUploadWaiters.delete(result.transferId);
           if (result.success) waiter.resolve(result);
           else waiter.reject(new Error(result.payload || 'Native upload failed'));
         }
       };
 
-      window.AuraSyncMobileReceiveShared = (incoming) => {
-        if (Array.isArray(incoming) && incoming.length > 0) {
-          const merged = [...incoming, ...(this.stagedShareFiles || [])];
-          this.saveStagedShareFiles(merged);
+      window.onAuraSyncNativeDownloadResult = (result) => {
+        if (!result || !result.transferId) return;
+        const waiter = this.nativeDownloadWaiters.get(result.transferId);
+        if (waiter) {
+          clearTimeout(waiter.timer);
+          this.nativeDownloadWaiters.delete(result.transferId);
+          if (result.success) waiter.resolve(result);
+          else waiter.reject(new Error(result.error || 'Native download failed'));
         }
       };
 
-      if (window.__aurasync_pending_shares) {
-        const merged = [...window.__aurasync_pending_shares, ...(this.stagedShareFiles || [])];
-        this.saveStagedShareFiles(merged);
+      window.AuraSyncMobileReceiveShared = (incoming) => {
+        if (Array.isArray(incoming) && incoming.length > 0) {
+          this._mergeIncomingShareItems(incoming);
+        }
+      };
+
+      const pendingOnBoot = [];
+      if (Array.isArray(window.__aurasync_pending_shares)) {
+        pendingOnBoot.push(...window.__aurasync_pending_shares);
         delete window.__aurasync_pending_shares;
+      }
+      if (Array.isArray(window.__aurasync_share_intent)) {
+        pendingOnBoot.push(...window.__aurasync_share_intent);
+        delete window.__aurasync_share_intent;
+      }
+      if (pendingOnBoot.length > 0) {
+        this._mergeIncomingShareItems(pendingOnBoot);
       }
 
       // Automatically finish Web/iPhone Safari OAuth 2.0 PKCE / Implicit redirect if URL contains callback
       setTimeout(() => {
-        this.handleWebOAuthRedirect().catch(() => {});
+        this.handleWebOAuthRedirect().catch((err) => {
+          if (!err?._notified) {
+            this.notifyListeners('auth_error', err?.message || 'OAuth sign-in failed');
+          }
+        });
       }, 0);
     }
   }
@@ -179,12 +260,7 @@ class MobileEngine {
   // ─── Settings ────────────────────────────────────────────────────────────────
 
   loadSettings() {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_SETTINGS);
-      if (saved) return JSON.parse(saved);
-    } catch (_) {}
-
-    return {
+    const defaults = {
       theme:                    'dark',
       language:                 'ar',
       biometricLock:            false,
@@ -208,14 +284,31 @@ class MobileEngine {
         notifications: false
       }
     };
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_SETTINGS);
+      if (saved) {
+        const parsed = sanitizeSettingsObject(JSON.parse(saved));
+        // Migrate legacy plaintext securityPin out of settings storage
+        if (JSON.parse(saved)?.securityPin) {
+          localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify({ ...defaults, ...parsed }));
+        }
+        return {
+          ...defaults,
+          ...parsed,
+          permissions: { ...defaults.permissions, ...(parsed.permissions || {}) }
+        };
+      }
+    } catch (_) {}
+    return defaults;
   }
 
   saveSettings(newSettings) {
-    this.settings = { ...this.settings, ...newSettings };
+    const cleanPatch = sanitizeSettingsObject(newSettings);
+    this.settings = sanitizeSettingsObject({ ...this.settings, ...cleanPatch });
     try {
       localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(this.settings));
-      if (newSettings.theme) {
-        localStorage.setItem('aurasync_mobile_theme', newSettings.theme);
+      if (cleanPatch.theme) {
+        localStorage.setItem('aurasync_mobile_theme', cleanPatch.theme);
       }
     } catch (_) {}
     this.notifyListeners('settings_updated', this.settings);
@@ -223,46 +316,128 @@ class MobileEngine {
 
   // ─── Security PIN & Biometric Auth ───────────────────────────────────────────
 
-  hasPin() {
+  _readPinRecord() {
     try {
-      return Boolean(localStorage.getItem(STORAGE_KEY_PIN));
+      const raw = localStorage.getItem(STORAGE_KEY_PIN);
+      return raw ? JSON.parse(raw) : null;
     } catch (_) {
-      return false;
+      return null;
     }
+  }
+
+  hasPin() {
+    const rec = this._readPinRecord();
+    return Boolean(rec && rec.salt && rec.hash);
+  }
+
+  isDefaultPin() {
+    return !this.hasPin();
+  }
+
+  getPinLength() {
+    const rec = this._readPinRecord();
+    if (rec && Number(rec.length) >= 4 && Number(rec.length) <= 6) {
+      return Number(rec.length);
+    }
+    return 4;
   }
 
   setSecurityPin(rawPin) {
     const clean = String(rawPin || '').trim();
-    if (!/^\d{4,8}$/.test(clean)) {
-      throw new Error('PIN must be 4 to 8 digits');
+    if (!/^\d{4,6}$/.test(clean)) {
+      throw new Error('PIN must be 4 to 6 digits');
     }
-    const saltBytes = new Uint8Array(12);
+    const saltBytes = new Uint8Array(16);
     if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
       crypto.getRandomValues(saltBytes);
+    } else {
+      const seed = `${Date.now()}:${Math.random()}:${typeof performance !== 'undefined' ? performance.now() : 0}`;
+      const hex = sha256HexSync(seed);
+      for (let i = 0; i < 16; i++) {
+        saltBytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16) || (i + 17);
+      }
     }
     const salt = Array.from(saltBytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    const hash = sha256HexSync(`${salt}:${clean}`);
+    const hash = hashPinSync(salt, clean, PIN_KDF_ITERATIONS);
     try {
-      localStorage.setItem(STORAGE_KEY_PIN, JSON.stringify({ salt, hash, length: clean.length }));
+      localStorage.setItem(STORAGE_KEY_PIN, JSON.stringify({
+        version: 2,
+        salt,
+        iterations: PIN_KDF_ITERATIONS,
+        hash,
+        length: clean.length
+      }));
     } catch (_) {}
-    this.saveSettings({ hasCustomPin: true });
+    this.saveSettings({ hasCustomPin: true, pinLength: clean.length });
     return true;
   }
 
   verifyPin(inputPin) {
     const clean = String(inputPin || '').trim();
     if (!clean) return false;
+    const rec = this._readPinRecord();
+    if (rec && rec.salt && rec.hash) {
+      if (rec.version === 2) {
+        return hashPinSync(rec.salt, clean, rec.iterations || PIN_KDF_ITERATIONS) === rec.hash;
+      }
+      return sha256HexSync(`${rec.salt}:${clean}`) === rec.hash;
+    }
+    return clean === '1234';
+  }
+
+  hasRegisteredWebAuthn() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY_PIN);
-      if (raw) {
-        const rec = JSON.parse(raw);
-        if (rec && rec.salt && rec.hash) {
-          return sha256HexSync(`${rec.salt}:${clean}`) === rec.hash;
+      return Boolean(localStorage.getItem(STORAGE_KEY_WEBAUTHN));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async registerBiometric() {
+    if (typeof window === 'undefined' || !window.PublicKeyCredential || !navigator.credentials?.create) {
+      return false;
+    }
+    try {
+      const available = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+      if (!available) return false;
+
+      const challenge = new Uint8Array(32);
+      const userId = new Uint8Array(16);
+      window.crypto.getRandomValues(challenge);
+      window.crypto.getRandomValues(userId);
+
+      const cred = await navigator.credentials.create({
+        publicKey: {
+          challenge,
+          rp: {
+            name: 'AuraSync Mobile',
+            id: window.location.hostname || 'localhost'
+          },
+          user: {
+            id: userId,
+            name: 'aurasync-mobile',
+            displayName: 'AuraSync Vault'
+          },
+          pubKeyCredParams: [
+            { alg: -7, type: 'public-key' },
+            { alg: -257, type: 'public-key' }
+          ],
+          authenticatorSelection: {
+            authenticatorAttachment: 'platform',
+            userVerification: 'required',
+            residentKey: 'preferred'
+          },
+          timeout: 60000
         }
+      });
+
+      if (cred && cred.rawId) {
+        const rawIdB64 = bytesToBase64Url(new Uint8Array(cred.rawId));
+        localStorage.setItem(STORAGE_KEY_WEBAUTHN, rawIdB64);
+        return true;
       }
     } catch (_) {}
-    // Default initial PIN when user enabled lock before setting a custom PIN
-    return clean === '1234';
+    return false;
   }
 
   async authenticateBiometric() {
@@ -288,7 +463,7 @@ class MobileEngine {
           cleanup();
           resolve(val);
         };
-        const timer = setTimeout(() => finish(false), 60000);
+        const timer = setTimeout(() => finish(null), 60000);
 
         window.onAuraSyncBiometricSuccess = () => {
           this.notifyListeners('biometric_success', true);
@@ -305,24 +480,49 @@ class MobileEngine {
       });
     }
 
-    // WebAuthn / Platform Biometric Authenticator
+    // WebAuthn / Platform Biometric Authenticator (with registered credential)
     if (typeof window !== 'undefined' && window.PublicKeyCredential && navigator.credentials?.get) {
       try {
         const available = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
         if (!available) return null;
+
+        let savedCredB64 = null;
+        try { savedCredB64 = localStorage.getItem(STORAGE_KEY_WEBAUTHN); } catch (_) {}
+
+        if (!savedCredB64) {
+          const enrolled = await this.registerBiometric();
+          if (!enrolled) return null;
+          return true;
+        }
+
         const challenge = new Uint8Array(32);
         window.crypto.getRandomValues(challenge);
         const cred = await navigator.credentials.get({
           publicKey: {
             challenge,
+            allowCredentials: [{
+              id: base64UrlToBytes(savedCredB64),
+              type: 'public-key'
+            }],
             timeout: 60000,
             userVerification: 'required',
             rpId: window.location.hostname || 'localhost'
           }
         });
-        return Boolean(cred);
-      } catch (_) {
+        if (cred) {
+          this.notifyListeners('biometric_success', true);
+          return true;
+        }
         return false;
+      } catch (err) {
+        const name = err && err.name;
+        if (name === 'InvalidStateError' || name === 'SecurityError' || name === 'NotSupportedError') {
+          return null;
+        }
+        if (name === 'NotAllowedError') {
+          return false;
+        }
+        return null;
       }
     }
 
@@ -346,26 +546,58 @@ class MobileEngine {
     } catch (_) {}
   }
 
+  _markAccountNeedsReauth(providerId, reason = 'Authentication expired') {
+    let changed = false;
+    const updated = (this.accounts || []).map((acc) => {
+      if (acc.id !== providerId) return acc;
+      changed = true;
+      return { ...acc, status: 'needs_reauth', needsReauth: true, authError: reason };
+    });
+    if (changed) {
+      this.saveAccounts(updated);
+    }
+    this.notifyListeners('auth_error', reason);
+  }
+
   async ensureValidToken(providerId) {
     const rec = this.tokens[providerId];
     if (!rec || !rec.accessToken) return null;
-    if (rec.expiresAt && Date.now() > rec.expiresAt - 60000 && rec.refreshToken) {
-      try {
-        await this.refreshProviderToken(providerId, rec);
-        return this.tokens[providerId]?.accessToken || null;
-      } catch (_) {
-        return rec.accessToken;
+    const now = Date.now();
+    const isNearExpiry = Boolean(rec.expiresAt && now > rec.expiresAt - 60000);
+    const isHardExpired = Boolean(rec.expiresAt && now >= rec.expiresAt);
+
+    if (isNearExpiry) {
+      if (rec.refreshToken) {
+        try {
+          await this.refreshProviderToken(providerId, rec);
+          return this.tokens[providerId]?.accessToken || null;
+        } catch (err) {
+          this._markAccountNeedsReauth(providerId, err?.message || 'Session expired — please sign in again');
+          return null;
+        }
+      }
+      if (isHardExpired) {
+        this._markAccountNeedsReauth(providerId, 'Session expired — please sign in again');
+        return null;
       }
     }
     return rec.accessToken;
   }
 
   async refreshProviderToken(providerId, rec) {
+    const customCfg = this.getCustomOAuthConfig(providerId);
+    const clientId = rec.clientId || customCfg.clientId || DEFAULT_OAUTH_CLIENTS[providerId] || '';
+    const clientSecret = rec.clientSecret || customCfg.clientSecret || customCfg.dropboxSecret || '';
+
     const body = new URLSearchParams({
       grant_type: 'refresh_token',
       refresh_token: rec.refreshToken,
-      client_id: rec.clientId || DEFAULT_OAUTH_CLIENTS[providerId] || ''
+      client_id: clientId
     });
+    if (clientSecret) {
+      body.set('client_secret', clientSecret);
+    }
+
     let tokenEndpoint = 'https://oauth2.googleapis.com/token';
     if (providerId === 'onedrive') tokenEndpoint = 'https://login.microsoftonline.com/common/oauth2/v2.0/token';
     else if (providerId === 'dropbox') tokenEndpoint = 'https://api.dropboxapi.com/oauth2/token';
@@ -375,10 +607,15 @@ class MobileEngine {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString()
     });
-    if (!res.ok) throw new Error(`Token refresh failed (${res.status})`);
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Token refresh failed (${res.status}): ${errText.slice(0, 120)}`);
+    }
     const json = await res.json();
     this.saveTokens(providerId, {
       ...rec,
+      clientId,
+      clientSecret: clientSecret || rec.clientSecret || undefined,
       accessToken: json.access_token || rec.accessToken,
       refreshToken: json.refresh_token || rec.refreshToken,
       expiresAt: json.expires_in ? Date.now() + Number(json.expires_in) * 1000 : rec.expiresAt
@@ -391,7 +628,8 @@ class MobileEngine {
       this.notifyListeners('auth_error', payload.error);
       throw new Error(payload.error);
     }
-    const prov = String(payload.provider || 'google').toLowerCase();
+    const rawProv = String(payload.provider || 'google').toLowerCase();
+    const prov = rawProv === 'microsoft' ? 'onedrive' : rawProv;
     const code = payload.code;
     if (!code) {
       throw new Error('Authorization code missing');
@@ -399,7 +637,7 @@ class MobileEngine {
 
     const customCfg = this.getCustomOAuthConfig(prov);
     const clientId = payload.clientId || customCfg.clientId || DEFAULT_OAUTH_CLIENTS[prov] || '';
-    const clientSecret = payload.clientSecret || customCfg.clientSecret || '';
+    const clientSecret = payload.clientSecret || customCfg.clientSecret || customCfg.dropboxSecret || '';
     const params = new URLSearchParams({
       grant_type: 'authorization_code',
       code,
@@ -414,7 +652,7 @@ class MobileEngine {
     }
 
     let tokenEndpoint = 'https://oauth2.googleapis.com/token';
-    if (prov === 'onedrive' || prov === 'microsoft') {
+    if (prov === 'onedrive') {
       tokenEndpoint = 'https://login.microsoftonline.com/common/oauth2/v2.0/token';
     } else if (prov === 'dropbox') {
       tokenEndpoint = 'https://api.dropboxapi.com/oauth2/token';
@@ -435,8 +673,7 @@ class MobileEngine {
     const accessToken = tok.access_token;
     if (!accessToken) throw new Error('Access token missing in response');
 
-    const normalizedProv = prov === 'microsoft' ? 'onedrive' : prov;
-    this.saveTokens(normalizedProv, {
+    this.saveTokens(prov, {
       accessToken,
       refreshToken: tok.refresh_token || null,
       clientId,
@@ -444,47 +681,45 @@ class MobileEngine {
       expiresAt: tok.expires_in ? Date.now() + Number(tok.expires_in) * 1000 : Date.now() + 3600000
     });
 
-    // Fetch real user identity from the provider
-    let email = '';
-    let label = normalizedProv === 'onedrive' ? 'Microsoft OneDrive' : normalizedProv === 'dropbox' ? 'Dropbox' : 'Google Drive';
+    const email = await this._fetchProviderEmail(prov, accessToken);
+    const label = prov === 'onedrive' ? 'Microsoft OneDrive' : prov === 'dropbox' ? 'Dropbox' : 'Google Drive';
+    const acc = this.addAccount(prov, email || `${prov} account`, label);
+    await this.ensureCloudFolder(prov).catch(() => {});
+    await this.syncRemoteCloudFiles(prov).catch(() => {});
+    this.notifyListeners('auth_success', acc);
+    return acc;
+  }
+
+  async _fetchProviderEmail(prov, accessToken) {
     try {
-      if (normalizedProv === 'google') {
+      if (prov === 'google') {
         const uRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
           headers: { Authorization: `Bearer ${accessToken}` }
         });
         if (uRes.ok) {
           const u = await uRes.json();
-          email = u.email || u.name || '';
+          return u.email || u.name || '';
         }
-      } else if (normalizedProv === 'onedrive') {
+      } else if (prov === 'onedrive') {
         const uRes = await fetch('https://graph.microsoft.com/v1.0/me', {
           headers: { Authorization: `Bearer ${accessToken}` }
         });
         if (uRes.ok) {
           const u = await uRes.json();
-          email = u.mail || u.userPrincipalName || u.displayName || '';
+          return u.mail || u.userPrincipalName || u.displayName || '';
         }
-      } else if (normalizedProv === 'dropbox') {
+      } else if (prov === 'dropbox') {
         const uRes = await fetch('https://api.dropboxapi.com/2/users/get_current_account', {
           method: 'POST',
           headers: { Authorization: `Bearer ${accessToken}` }
         });
         if (uRes.ok) {
           const u = await uRes.json();
-          email = u.email || (u.name && u.name.display_name) || '';
+          return u.email || (u.name && u.name.display_name) || '';
         }
       }
     } catch (_) {}
-
-    if (!email) {
-      email = `${normalizedProv} account`;
-    }
-
-    const acc = this.addAccount(normalizedProv, email, label);
-    await this.ensureCloudFolder(normalizedProv);
-    await this.syncRemoteCloudFiles(normalizedProv).catch(() => {});
-    this.notifyListeners('auth_success', acc);
-    return acc;
+    return '';
   }
 
   // ─── Free Web / iPhone (iOS PWA) OAuth & Session Import ─────────────────────
@@ -492,7 +727,14 @@ class MobileEngine {
   getCustomOAuthConfig(providerId) {
     try {
       const all = JSON.parse(localStorage.getItem(STORAGE_KEY_OAUTH_CFG) || '{}');
-      return all[providerId] || {};
+      const rec = all[providerId] || {};
+      const clientSecret = String(rec.clientSecret || rec.dropboxSecret || rec.appSecret || '').trim();
+      return {
+        ...rec,
+        clientId: String(rec.clientId || rec.appKey || '').trim(),
+        clientSecret,
+        dropboxSecret: clientSecret
+      };
     } catch (_) {
       return {};
     }
@@ -501,16 +743,21 @@ class MobileEngine {
   saveCustomOAuthConfig(providerId, cfg) {
     try {
       const all = JSON.parse(localStorage.getItem(STORAGE_KEY_OAUTH_CFG) || '{}');
+      const clientId = String(cfg?.clientId || cfg?.appKey || '').trim();
+      const clientSecret = String(cfg?.clientSecret || cfg?.dropboxSecret || cfg?.appSecret || '').trim();
       all[providerId] = {
-        clientId: String(cfg?.clientId || '').trim(),
-        clientSecret: String(cfg?.clientSecret || '').trim()
+        clientId,
+        clientSecret,
+        dropboxSecret: clientSecret
       };
       localStorage.setItem(STORAGE_KEY_OAUTH_CFG, JSON.stringify(all));
     } catch (_) {}
   }
 
   getPlatformRuntime() {
-    if (typeof window === 'undefined') return { isAndroidNative: false, isIOS: false, isStandalonePWA: false, isElectron: false };
+    if (typeof window === 'undefined') {
+      return { isAndroidNative: false, isIOS: false, isStandalonePWA: false, isElectron: false };
+    }
     const ua = String(navigator.userAgent || '');
     const isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     const isStandalonePWA = Boolean(window.navigator.standalone || window.matchMedia?.('(display-mode: standalone)')?.matches);
@@ -530,23 +777,28 @@ class MobileEngine {
     const redirectUri = `${window.location.origin}${window.location.pathname}`;
     const pkce = await createPkcePair();
 
-    let clientId = custom.clientId || DEFAULT_OAUTH_CLIENTS[prov] || '';
+    const clientId = custom.clientId || DEFAULT_OAUTH_CLIENTS[prov] || '';
     if (!clientId) {
-      throw new Error(prov === 'dropbox' ? 'أدخل Dropbox App Key في الإعدادات أولاً' : 'Client ID required');
+      throw new Error(prov === 'dropbox' ? 'Dropbox App Key required in Settings' : 'Client ID required');
     }
     if (prov === 'google' && !custom.clientId) {
       throw new Error('Google_WEB_CLIENT_REQUIRED');
     }
 
-    try {
-      sessionStorage.setItem(STORAGE_KEY_PKCE_TMP, JSON.stringify({
-        provider: prov,
-        verifier: pkce.verifier,
-        state: pkce.state,
-        redirectUri,
-        clientId
-      }));
-    } catch (_) {}
+    const pkcePayload = JSON.stringify({
+      provider: prov,
+      verifier: pkce.verifier,
+      state: pkce.state,
+      redirectUri,
+      clientId,
+      clientSecret: custom.clientSecret || '',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + PKCE_TTL_MS
+    });
+
+    // Store in BOTH sessionStorage and localStorage (10m TTL) so iOS Standalone PWA <-> Safari redirect survives
+    try { sessionStorage.setItem(STORAGE_KEY_PKCE_TMP, pkcePayload); } catch (_) {}
+    try { localStorage.setItem(STORAGE_KEY_PKCE_TMP, pkcePayload); } catch (_) {}
 
     let authUrl = '';
     if (prov === 'onedrive') {
@@ -598,6 +850,7 @@ class MobileEngine {
     const code = url.searchParams.get('code');
     const state = url.searchParams.get('state');
     const err = url.searchParams.get('error');
+    const errDesc = url.searchParams.get('error_description');
     const hashParams = new URLSearchParams(String(url.hash || '').replace(/^#/, ''));
     const hashToken = hashParams.get('access_token');
 
@@ -605,9 +858,12 @@ class MobileEngine {
 
     let savedPkce = null;
     try {
-      savedPkce = JSON.parse(sessionStorage.getItem(STORAGE_KEY_PKCE_TMP) || 'null');
-      sessionStorage.removeItem(STORAGE_KEY_PKCE_TMP);
+      const rawSession = sessionStorage.getItem(STORAGE_KEY_PKCE_TMP);
+      const rawLocal = localStorage.getItem(STORAGE_KEY_PKCE_TMP);
+      savedPkce = JSON.parse(rawSession || rawLocal || 'null');
     } catch (_) {}
+    try { sessionStorage.removeItem(STORAGE_KEY_PKCE_TMP); } catch (_) {}
+    try { localStorage.removeItem(STORAGE_KEY_PKCE_TMP); } catch (_) {}
 
     // Strip query/hash tokens cleanly from URL bar right away
     try {
@@ -616,8 +872,11 @@ class MobileEngine {
     } catch (_) {}
 
     if (err) {
-      this.notifyListeners('auth_error', err);
-      throw new Error(err);
+      const msg = errDesc || err;
+      this.notifyListeners('auth_error', msg);
+      const e = new Error(msg);
+      e._notified = true;
+      throw e;
     }
 
     if (hashToken) {
@@ -625,17 +884,34 @@ class MobileEngine {
       return this.importSessionToken({ provider: prov, accessToken: hashToken });
     }
 
-    if (code && savedPkce) {
+    if (code) {
+      if (!savedPkce) {
+        const msg = 'OAuth session missing or expired — please try signing in again';
+        this.notifyListeners('auth_error', msg);
+        const e = new Error(msg);
+        e._notified = true;
+        throw e;
+      }
+      if (savedPkce.expiresAt && Date.now() > savedPkce.expiresAt) {
+        const msg = 'OAuth session expired (10m timeout) — please sign in again';
+        this.notifyListeners('auth_error', msg);
+        const e = new Error(msg);
+        e._notified = true;
+        throw e;
+      }
       if (savedPkce.state && state !== savedPkce.state) {
         this.notifyListeners('auth_error', 'OAuth state mismatch');
-        throw new Error('OAuth state mismatch');
+        const e = new Error('OAuth state mismatch');
+        e._notified = true;
+        throw e;
       }
       return this.completeOAuthCallback({
         provider: savedPkce.provider,
         code,
         codeVerifier: savedPkce.verifier,
         redirectUri: savedPkce.redirectUri,
-        clientId: savedPkce.clientId
+        clientId: savedPkce.clientId,
+        clientSecret: savedPkce.clientSecret || undefined
       });
     }
     return null;
@@ -652,32 +928,23 @@ class MobileEngine {
         parsed = { provider: 'google', accessToken: trimmed };
       }
     }
-    const prov = String(parsed?.provider || 'google').toLowerCase();
+    const rawProv = String(parsed?.provider || 'google').toLowerCase();
+    const prov = rawProv === 'microsoft' ? 'onedrive' : rawProv;
     const accessToken = String(parsed?.accessToken || parsed?.access_token || '').trim();
     if (!accessToken) throw new Error('Access token missing');
 
+    const customCfg = this.getCustomOAuthConfig(prov);
     this.saveTokens(prov, {
       accessToken,
       refreshToken: parsed.refreshToken || parsed.refresh_token || null,
-      clientId: parsed.clientId || DEFAULT_OAUTH_CLIENTS[prov] || '',
-      expiresAt: parsed.expiresAt || (Date.now() + 3600000)
+      clientId: parsed.clientId || customCfg.clientId || DEFAULT_OAUTH_CLIENTS[prov] || '',
+      clientSecret: parsed.clientSecret || customCfg.clientSecret || undefined,
+      expiresAt: parsed.expiresAt || (parsed.expires_in ? Date.now() + Number(parsed.expires_in) * 1000 : Date.now() + 3600000)
     });
 
     let email = String(parsed.email || '').trim();
     if (!email) {
-      try {
-        if (prov === 'google') {
-          const r = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-            headers: { Authorization: `Bearer ${accessToken}` }
-          });
-          if (r.ok) { const u = await r.json(); email = u.email || u.name || ''; }
-        } else if (prov === 'onedrive') {
-          const r = await fetch('https://graph.microsoft.com/v1.0/me', {
-            headers: { Authorization: `Bearer ${accessToken}` }
-          });
-          if (r.ok) { const u = await r.json(); email = u.mail || u.userPrincipalName || ''; }
-        }
-      } catch (_) {}
+      email = await this._fetchProviderEmail(prov, accessToken);
     }
 
     const acc = this.addAccount(prov, email || `${prov} account`);
@@ -714,7 +981,9 @@ class MobileEngine {
       email:        email || `${providerId} account`,
       connectedAt:  Date.now(),
       targetFolder: MOBILE_FOLDER_NAME,
-      status:       'connected'
+      status:       'connected',
+      needsReauth:  false,
+      authError:    null
     };
 
     const updated = existingIndex >= 0
@@ -722,7 +991,6 @@ class MobileEngine {
       : [...this.accounts, accountObj];
 
     this.saveAccounts(updated);
-    this.ensureCloudFolder(providerId);
     return accountObj;
   }
 
@@ -739,6 +1007,10 @@ class MobileEngine {
   }
 
   async ensureCloudFolder(providerId = 'google') {
+    if (this.folderIdCache.has(providerId)) {
+      return this.folderIdCache.get(providerId);
+    }
+
     if (typeof window !== 'undefined' && window.electronAPI?.ensureMobileFolder) {
       try {
         const res = await window.electronAPI.ensureMobileFolder(providerId);
@@ -759,24 +1031,28 @@ class MobileEngine {
       const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`, {
         headers: { Authorization: `Bearer ${token}` }
       });
-      if (listRes.ok) {
-        const data = await listRes.json();
-        if (data.files && data.files[0]) {
-          this.folderIdCache.set(providerId, data.files[0].id);
-          return data.files[0].id;
-        }
+      if (!listRes.ok) {
+        throw new Error(`Google Drive folder lookup failed (${listRes.status})`);
+      }
+      const data = await listRes.json();
+      if (data.files && data.files[0]) {
+        this.folderIdCache.set(providerId, data.files[0].id);
+        return data.files[0].id;
       }
       const createRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: MOBILE_FOLDER_NAME, mimeType: 'application/vnd.google-apps.folder', parents: ['root'] })
       });
-      if (createRes.ok) {
-        const created = await createRes.json();
-        this.folderIdCache.set(providerId, created.id);
-        return created.id;
+      if (!createRes.ok) {
+        throw new Error(`Google Drive folder creation failed (${createRes.status})`);
       }
-    } else if (providerId === 'onedrive') {
+      const created = await createRes.json();
+      this.folderIdCache.set(providerId, created.id);
+      return created.id;
+    }
+
+    if (providerId === 'onedrive') {
       const checkRes = await fetch(`https://graph.microsoft.com/v1.0/me/drive/root:/${encodeURIComponent(MOBILE_FOLDER_NAME)}`, {
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -785,23 +1061,45 @@ class MobileEngine {
         this.folderIdCache.set(providerId, item.id);
         return item.id;
       }
+      if (checkRes.status !== 404) {
+        throw new Error(`OneDrive folder check failed (${checkRes.status})`);
+      }
       const createRes = await fetch('https://graph.microsoft.com/v1.0/me/drive/root/children', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: MOBILE_FOLDER_NAME, folder: {}, '@microsoft.graph.conflictBehavior': 'rename' })
+        body: JSON.stringify({ name: MOBILE_FOLDER_NAME, folder: {}, '@microsoft.graph.conflictBehavior': 'fail' })
       });
       if (createRes.ok) {
         const created = await createRes.json();
         this.folderIdCache.set(providerId, created.id);
         return created.id;
       }
-    } else if (providerId === 'dropbox') {
+      if (createRes.status === 409) {
+        const retryRes = await fetch(`https://graph.microsoft.com/v1.0/me/drive/root:/${encodeURIComponent(MOBILE_FOLDER_NAME)}`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (retryRes.ok) {
+          const item = await retryRes.json();
+          this.folderIdCache.set(providerId, item.id);
+          return item.id;
+        }
+      }
+      throw new Error(`OneDrive folder creation failed (${createRes.status})`);
+    }
+
+    if (providerId === 'dropbox') {
       const pathStr = `/${MOBILE_FOLDER_NAME}`;
-      await fetch('https://api.dropboxapi.com/2/files/create_folder_v2', {
+      const res = await fetch('https://api.dropboxapi.com/2/files/create_folder_v2', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: pathStr, autorename: false })
-      }).catch(() => {});
+      });
+      if (!res.ok && res.status !== 409) {
+        const txt = await res.text().catch(() => '');
+        if (!txt.includes('conflict')) {
+          throw new Error(`Dropbox folder check failed (${res.status})`);
+        }
+      }
       this.folderIdCache.set(providerId, pathStr);
       return pathStr;
     }
@@ -820,11 +1118,11 @@ class MobileEngine {
   }
 
   saveUploadedFiles(files) {
-    this.uploadedFiles = files;
+    this.uploadedFiles = Array.isArray(files) ? files : [];
     try {
-      localStorage.setItem(STORAGE_KEY_FILES, JSON.stringify(files));
+      localStorage.setItem(STORAGE_KEY_FILES, JSON.stringify(this.uploadedFiles));
     } catch (_) {}
-    this.notifyListeners('files_updated', files);
+    this.notifyListeners('files_updated', this.uploadedFiles);
   }
 
   classifyFileType(name, mimeType = '') {
@@ -836,90 +1134,376 @@ class MobileEngine {
   }
 
   async syncRemoteCloudFiles(providerId = null) {
+    this.lastSyncError = null;
     const targetProv = providerId || this.settings.selectedCloud || (this.accounts[0] && this.accounts[0].id) || 'google';
     const token = await this.ensureValidToken(targetProv);
-    if (!token) return this.uploadedFiles;
-
-    const folderId = await this.ensureCloudFolder(targetProv);
-    if (!folderId) return this.uploadedFiles;
-
-    let remoteItems = [];
-    if (targetProv === 'google') {
-      const q = encodeURIComponent(`'${folderId}' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'`);
-      const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,size,mimeType,createdTime,thumbnailLink,webContentLink)&pageSize=200`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        remoteItems = (data.files || []).map((f) => ({
-          id: `gd_${f.id}`,
-          cloudFileId: f.id,
-          provider: 'google',
-          name: f.name,
-          type: this.classifyFileType(f.name, f.mimeType),
-          sizeMB: Math.max(0.1, Number(((Number(f.size) || 0) / (1024 * 1024)).toFixed(1))),
-          uploadedAt: f.createdTime ? new Date(f.createdTime).getTime() : Date.now(),
-          cloudFolder: MOBILE_FOLDER_NAME,
-          preview: f.thumbnailLink || null,
-          downloadUrl: `https://www.googleapis.com/drive/v3/files/${f.id}?alt=media`,
-          status: 'synced'
-        }));
-      }
-    } else if (targetProv === 'onedrive') {
-      const res = await fetch(`https://graph.microsoft.com/v1.0/me/drive/items/${folderId}/children?$top=200`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        remoteItems = (data.value || []).filter((f) => !f.folder).map((f) => ({
-          id: `od_${f.id}`,
-          cloudFileId: f.id,
-          provider: 'onedrive',
-          name: f.name,
-          type: this.classifyFileType(f.name, f.file && f.file.mimeType),
-          sizeMB: Math.max(0.1, Number(((Number(f.size) || 0) / (1024 * 1024)).toFixed(1))),
-          uploadedAt: f.createdDateTime ? new Date(f.createdDateTime).getTime() : Date.now(),
-          cloudFolder: MOBILE_FOLDER_NAME,
-          preview: null,
-          downloadUrl: f['@microsoft.graph.downloadUrl'] || `https://graph.microsoft.com/v1.0/me/drive/items/${f.id}/content`,
-          status: 'synced'
-        }));
-      }
-    } else if (targetProv === 'dropbox') {
-      const res = await fetch('https://api.dropboxapi.com/2/files/list_folder', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: folderId, limit: 200 })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        remoteItems = (data.entries || []).filter((e) => e['.tag'] === 'file').map((f) => ({
-          id: `db_${f.id || f.path_lower}`,
-          cloudFileId: f.path_display || f.path_lower,
-          provider: 'dropbox',
-          name: f.name,
-          type: this.classifyFileType(f.name),
-          sizeMB: Math.max(0.1, Number(((Number(f.size) || 0) / (1024 * 1024)).toFixed(1))),
-          uploadedAt: f.server_modified ? new Date(f.server_modified).getTime() : Date.now(),
-          cloudFolder: MOBILE_FOLDER_NAME,
-          preview: null,
-          downloadUrl: null,
-          status: 'synced'
-        }));
-      }
+    if (!token) {
+      const msg = `Authentication required for ${targetProv}`;
+      this.lastSyncError = msg;
+      throw new Error(msg);
     }
 
-    const otherProvFiles = this.uploadedFiles.filter((f) => f.provider && f.provider !== targetProv && f.cloudFileId);
+    const folderId = await this.ensureCloudFolder(targetProv);
+    if (!folderId) {
+      const msg = `Could not resolve ${MOBILE_FOLDER_NAME} folder`;
+      this.lastSyncError = msg;
+      throw new Error(msg);
+    }
+
+    const remoteItems = [];
+
+    try {
+      if (targetProv === 'google') {
+        const q = encodeURIComponent(`'${folderId}' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'`);
+        let pageToken = null;
+        do {
+          const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=nextPageToken,files(id,name,size,mimeType,createdTime,thumbnailLink,webContentLink)&pageSize=200${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+          const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+          if (!res.ok) {
+            const errTxt = await res.text().catch(() => '');
+            throw new Error(`Google Drive sync failed (${res.status}): ${errTxt.slice(0, 120)}`);
+          }
+          const data = await res.json();
+          for (const f of (data.files || [])) {
+            remoteItems.push({
+              id: `gd_${f.id}`,
+              cloudFileId: f.id,
+              provider: 'google',
+              name: f.name,
+              type: this.classifyFileType(f.name, f.mimeType),
+              sizeMB: Math.max(0.1, Number(((Number(f.size) || 0) / (1024 * 1024)).toFixed(1))),
+              uploadedAt: f.createdTime ? new Date(f.createdTime).getTime() : Date.now(),
+              cloudFolder: MOBILE_FOLDER_NAME,
+              preview: f.thumbnailLink || null,
+              downloadUrl: `https://www.googleapis.com/drive/v3/files/${f.id}?alt=media`,
+              status: 'synced'
+            });
+          }
+          pageToken = data.nextPageToken || null;
+        } while (pageToken);
+      } else if (targetProv === 'onedrive') {
+        let nextUrl = `https://graph.microsoft.com/v1.0/me/drive/items/${folderId}/children?$top=200`;
+        while (nextUrl) {
+          const res = await fetch(nextUrl, { headers: { Authorization: `Bearer ${token}` } });
+          if (!res.ok) {
+            const errTxt = await res.text().catch(() => '');
+            throw new Error(`OneDrive sync failed (${res.status}): ${errTxt.slice(0, 120)}`);
+          }
+          const data = await res.json();
+          for (const f of (data.value || [])) {
+            if (f.folder) continue;
+            remoteItems.push({
+              id: `od_${f.id}`,
+              cloudFileId: f.id,
+              provider: 'onedrive',
+              name: f.name,
+              type: this.classifyFileType(f.name, f.file && f.file.mimeType),
+              sizeMB: Math.max(0.1, Number(((Number(f.size) || 0) / (1024 * 1024)).toFixed(1))),
+              uploadedAt: f.createdDateTime ? new Date(f.createdDateTime).getTime() : Date.now(),
+              cloudFolder: MOBILE_FOLDER_NAME,
+              preview: null,
+              downloadUrl: f['@microsoft.graph.downloadUrl'] || `https://graph.microsoft.com/v1.0/me/drive/items/${f.id}/content`,
+              status: 'synced'
+            });
+          }
+          nextUrl = data['@odata.nextLink'] || null;
+        }
+      } else if (targetProv === 'dropbox') {
+        let res = await fetch('https://api.dropboxapi.com/2/files/list_folder', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: folderId, limit: 200 })
+        });
+        if (!res.ok) {
+          const errTxt = await res.text().catch(() => '');
+          throw new Error(`Dropbox sync failed (${res.status}): ${errTxt.slice(0, 120)}`);
+        }
+        let data = await res.json();
+        while (true) {
+          for (const f of (data.entries || [])) {
+            if (f['.tag'] !== 'file') continue;
+            remoteItems.push({
+              id: `db_${f.id || f.path_lower}`,
+              cloudFileId: f.path_display || f.path_lower,
+              provider: 'dropbox',
+              name: f.name,
+              type: this.classifyFileType(f.name),
+              sizeMB: Math.max(0.1, Number(((Number(f.size) || 0) / (1024 * 1024)).toFixed(1))),
+              uploadedAt: f.server_modified ? new Date(f.server_modified).getTime() : Date.now(),
+              cloudFolder: MOBILE_FOLDER_NAME,
+              preview: null,
+              downloadUrl: null,
+              status: 'synced'
+            });
+          }
+          if (!data.has_more || !data.cursor) break;
+          res = await fetch('https://api.dropboxapi.com/2/files/list_folder/continue', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ cursor: data.cursor })
+          });
+          if (!res.ok) {
+            const errTxt = await res.text().catch(() => '');
+            throw new Error(`Dropbox pagination failed (${res.status}): ${errTxt.slice(0, 120)}`);
+          }
+          data = await res.json();
+        }
+      }
+    } catch (err) {
+      this.lastSyncError = err?.message || 'Cloud sync failed';
+      this.notifyListeners('sync_error', this.lastSyncError);
+      throw err;
+    }
+
+    const otherProvFiles = this.uploadedFiles.filter((f) => {
+      if (f.provider && f.provider !== targetProv && f.cloudFileId) return true;
+      if (!f.cloudFileId && f.status === 'local_only') return true;
+      return false;
+    });
     const merged = [...remoteItems, ...otherProvFiles];
     this.saveUploadedFiles(merged);
     return merged;
   }
 
-  async _uploadSingleBrowserFile(providerId, token, folderId, fileObj) {
+  async _uploadGoogleResumable(token, folderId, fileObj, onChunkProgress = null) {
     const name = fileObj.name || `upload_${Date.now()}`;
     const mimeType = fileObj.type || 'application/octet-stream';
+    const total = fileObj.size || 0;
+
+    const initRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,size,mimeType,thumbnailLink', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': mimeType,
+        'X-Upload-Content-Length': String(total)
+      },
+      body: JSON.stringify({ name, parents: [folderId], mimeType })
+    });
+    if (!initRes.ok) {
+      const text = await initRes.text().catch(() => '');
+      throw new Error(`Google Drive resumable init failed (${initRes.status}): ${text.slice(0, 120)}`);
+    }
+    const sessionUrl = initRes.headers.get('Location');
+    if (!sessionUrl) throw new Error('Google Drive resumable session URL missing');
+
+    let offset = 0;
+    let uploaded = null;
+    while (offset < total) {
+      const end = Math.min(total, offset + GOOGLE_CHUNK_SIZE);
+      const chunk = fileObj.slice(offset, end);
+      const putRes = await fetch(sessionUrl, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': mimeType,
+          'Content-Range': `bytes ${offset}-${end - 1}/${total}`
+        },
+        body: chunk
+      });
+      if (putRes.status === 308) {
+        const range = putRes.headers.get('Range');
+        if (range && range.includes('-')) {
+          offset = Number(range.split('-')[1]) + 1;
+        } else {
+          offset = end;
+        }
+        if (onChunkProgress) onChunkProgress(offset, total);
+        continue;
+      }
+      if (!putRes.ok) {
+        const text = await putRes.text().catch(() => '');
+        throw new Error(`Google Drive chunk upload failed (${putRes.status}): ${text.slice(0, 120)}`);
+      }
+      uploaded = await putRes.json();
+      offset = total;
+      if (onChunkProgress) onChunkProgress(total, total);
+    }
+
+    if (!uploaded || !uploaded.id) {
+      throw new Error('Google Drive resumable upload did not return file metadata');
+    }
+
+    return {
+      id: `gd_${uploaded.id}`,
+      cloudFileId: uploaded.id,
+      provider: 'google',
+      name: uploaded.name || name,
+      type: this.classifyFileType(name, mimeType),
+      sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || total)) / (1024 * 1024)).toFixed(1))),
+      uploadedAt: Date.now(),
+      cloudFolder: MOBILE_FOLDER_NAME,
+      preview: uploaded.thumbnailLink || null,
+      downloadUrl: `https://www.googleapis.com/drive/v3/files/${uploaded.id}?alt=media`,
+      status: 'synced'
+    };
+  }
+
+  async _uploadOneDriveChunked(token, folderId, fileObj, onChunkProgress = null) {
+    const name = fileObj.name || `upload_${Date.now()}`;
+    const mimeType = fileObj.type || 'application/octet-stream';
+    const total = fileObj.size || 0;
+
+    const initRes = await fetch(`https://graph.microsoft.com/v1.0/me/drive/items/${folderId}:/${encodeURIComponent(name)}:/createUploadSession`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        item: {
+          '@microsoft.graph.conflictBehavior': 'replace',
+          name
+        }
+      })
+    });
+    if (!initRes.ok) {
+      const text = await initRes.text().catch(() => '');
+      throw new Error(`OneDrive session init failed (${initRes.status}): ${text.slice(0, 120)}`);
+    }
+    const session = await initRes.json();
+    if (!session.uploadUrl) throw new Error('OneDrive uploadUrl missing');
+
+    let offset = 0;
+    let uploaded = null;
+    while (offset < total) {
+      const end = Math.min(total, offset + ONEDRIVE_CHUNK_SIZE);
+      const chunk = fileObj.slice(offset, end);
+      const putRes = await fetch(session.uploadUrl, {
+        method: 'PUT',
+        headers: {
+          'Content-Range': `bytes ${offset}-${end - 1}/${total}`
+        },
+        body: chunk
+      });
+      if (!putRes.ok && putRes.status !== 202) {
+        const text = await putRes.text().catch(() => '');
+        throw new Error(`OneDrive chunk upload failed (${putRes.status}): ${text.slice(0, 120)}`);
+      }
+      if (putRes.status === 200 || putRes.status === 201) {
+        uploaded = await putRes.json();
+      }
+      offset = end;
+      if (onChunkProgress) onChunkProgress(offset, total);
+    }
+
+    if (!uploaded || !uploaded.id) {
+      throw new Error('OneDrive upload session did not return file metadata');
+    }
+
+    return {
+      id: `od_${uploaded.id}`,
+      cloudFileId: uploaded.id,
+      provider: 'onedrive',
+      name: uploaded.name || name,
+      type: this.classifyFileType(name, mimeType),
+      sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || total)) / (1024 * 1024)).toFixed(1))),
+      uploadedAt: Date.now(),
+      cloudFolder: MOBILE_FOLDER_NAME,
+      preview: null,
+      downloadUrl: `https://graph.microsoft.com/v1.0/me/drive/items/${uploaded.id}/content`,
+      status: 'synced'
+    };
+  }
+
+  async _uploadDropboxChunked(token, folderId, fileObj, onChunkProgress = null) {
+    const name = fileObj.name || `upload_${Date.now()}`;
+    const mimeType = fileObj.type || 'application/octet-stream';
+    const pathStr = `${folderId}/${name}`;
+    const total = fileObj.size || 0;
+
+    let offset = 0;
+    let sessionId = null;
+    let uploaded = null;
+
+    while (offset < total) {
+      const end = Math.min(total, offset + DROPBOX_CHUNK_SIZE);
+      const chunk = fileObj.slice(offset, end);
+      const isFirst = offset === 0;
+      const isLast = end >= total;
+
+      if (isFirst && isLast) {
+        break;
+      }
+
+      if (isFirst) {
+        const startRes = await fetch('https://content.dropboxapi.com/2/files/upload_session/start', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/octet-stream',
+            'Dropbox-API-Arg': encodeDropboxArg({ close: false })
+          },
+          body: chunk
+        });
+        if (!startRes.ok) {
+          const text = await startRes.text().catch(() => '');
+          throw new Error(`Dropbox session start failed (${startRes.status}): ${text.slice(0, 120)}`);
+        }
+        const json = await startRes.json();
+        sessionId = json.session_id;
+      } else if (!isLast) {
+        const appendRes = await fetch('https://content.dropboxapi.com/2/files/upload_session/append_v2', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/octet-stream',
+            'Dropbox-API-Arg': encodeDropboxArg({ cursor: { session_id: sessionId, offset }, close: false })
+          },
+          body: chunk
+        });
+        if (!appendRes.ok) {
+          const text = await appendRes.text().catch(() => '');
+          throw new Error(`Dropbox chunk failed (${appendRes.status}): ${text.slice(0, 120)}`);
+        }
+      } else {
+        const finishRes = await fetch('https://content.dropboxapi.com/2/files/upload_session/finish', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/octet-stream',
+            'Dropbox-API-Arg': encodeDropboxArg({
+              cursor: { session_id: sessionId, offset },
+              commit: { path: pathStr, mode: 'overwrite', autorename: false, mute: true }
+            })
+          },
+          body: chunk
+        });
+        if (!finishRes.ok) {
+          const text = await finishRes.text().catch(() => '');
+          throw new Error(`Dropbox finish failed (${finishRes.status}): ${text.slice(0, 120)}`);
+        }
+        uploaded = await finishRes.json();
+      }
+
+      offset = end;
+      if (onChunkProgress) onChunkProgress(offset, total);
+    }
+
+    if (!uploaded) {
+      throw new Error('Dropbox chunked upload did not return file metadata');
+    }
+
+    return {
+      id: `db_${uploaded.id || uploaded.path_lower}`,
+      cloudFileId: uploaded.path_display || uploaded.path_lower || pathStr,
+      provider: 'dropbox',
+      name: uploaded.name || name,
+      type: this.classifyFileType(name, mimeType),
+      sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || total)) / (1024 * 1024)).toFixed(1))),
+      uploadedAt: Date.now(),
+      cloudFolder: MOBILE_FOLDER_NAME,
+      preview: null,
+      downloadUrl: null,
+      status: 'synced'
+    };
+  }
+
+  async _uploadSingleBrowserFile(providerId, token, folderId, fileObj, onChunkProgress = null) {
+    const name = fileObj.name || `upload_${Date.now()}`;
+    const mimeType = fileObj.type || 'application/octet-stream';
+    const size = Number(fileObj.size || 0);
 
     if (providerId === 'google') {
+      if (size > CHUNKED_THRESHOLD) {
+        return this._uploadGoogleResumable(token, folderId, fileObj, onChunkProgress);
+      }
       const metadata = { name, parents: [folderId] };
       const form = new FormData();
       form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
@@ -940,7 +1524,7 @@ class MobileEngine {
         provider: 'google',
         name: uploaded.name || name,
         type: this.classifyFileType(name, mimeType),
-        sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || fileObj.size || 0)) / (1024 * 1024)).toFixed(1))),
+        sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || size)) / (1024 * 1024)).toFixed(1))),
         uploadedAt: Date.now(),
         cloudFolder: MOBILE_FOLDER_NAME,
         preview: uploaded.thumbnailLink || null,
@@ -950,6 +1534,9 @@ class MobileEngine {
     }
 
     if (providerId === 'onedrive') {
+      if (size > CHUNKED_THRESHOLD) {
+        return this._uploadOneDriveChunked(token, folderId, fileObj, onChunkProgress);
+      }
       const endpoint = `https://graph.microsoft.com/v1.0/me/drive/items/${folderId}:/${encodeURIComponent(name)}:/content`;
       const res = await fetch(endpoint, {
         method: 'PUT',
@@ -967,7 +1554,7 @@ class MobileEngine {
         provider: 'onedrive',
         name: uploaded.name || name,
         type: this.classifyFileType(name, mimeType),
-        sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || fileObj.size || 0)) / (1024 * 1024)).toFixed(1))),
+        sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || size)) / (1024 * 1024)).toFixed(1))),
         uploadedAt: Date.now(),
         cloudFolder: MOBILE_FOLDER_NAME,
         preview: null,
@@ -977,13 +1564,16 @@ class MobileEngine {
     }
 
     if (providerId === 'dropbox') {
+      if (size > CHUNKED_THRESHOLD) {
+        return this._uploadDropboxChunked(token, folderId, fileObj, onChunkProgress);
+      }
       const pathStr = `${folderId}/${name}`;
       const res = await fetch('https://content.dropboxapi.com/2/files/upload', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/octet-stream',
-          'Dropbox-API-Arg': JSON.stringify({ path: pathStr, mode: 'overwrite', autorename: false, mute: true })
+          'Dropbox-API-Arg': encodeDropboxArg({ path: pathStr, mode: 'overwrite', autorename: false, mute: true })
         },
         body: fileObj
       });
@@ -998,7 +1588,7 @@ class MobileEngine {
         provider: 'dropbox',
         name: uploaded.name || name,
         type: this.classifyFileType(name, mimeType),
-        sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || fileObj.size || 0)) / (1024 * 1024)).toFixed(1))),
+        sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || size)) / (1024 * 1024)).toFixed(1))),
         uploadedAt: Date.now(),
         cloudFolder: MOBILE_FOLDER_NAME,
         preview: null,
@@ -1010,9 +1600,112 @@ class MobileEngine {
     throw new Error(`Unsupported cloud provider: ${providerId}`);
   }
 
-  async uploadFilesReal(rawFiles, onProgress = null) {
+  async _uploadNativeContentUri(providerId, token, folderId, item, index) {
+    const transferId = `tx_${Date.now()}_${index}`;
+    const safeName = item.name || `shared_${Date.now()}_${index}`;
+    let uploadUrl = '';
+    let method = 'POST';
+    let headers = { Authorization: `Bearer ${token}` };
+
+    if (providerId === 'onedrive') {
+      uploadUrl = `https://graph.microsoft.com/v1.0/me/drive/items/${folderId}:/${encodeURIComponent(safeName)}:/content`;
+      method = 'PUT';
+      headers['Content-Type'] = 'application/octet-stream';
+    } else if (providerId === 'dropbox') {
+      uploadUrl = 'https://content.dropboxapi.com/2/files/upload';
+      headers['Content-Type'] = 'application/octet-stream';
+      headers['Dropbox-API-Arg'] = encodeDropboxArg({
+        path: `${folderId}/${safeName}`,
+        mode: 'overwrite',
+        autorename: false,
+        mute: true
+      });
+    } else {
+      // Initiate resumable Google Drive session directly into aurasync-mobile with original filename
+      const initRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,size,mimeType,thumbnailLink', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json; charset=UTF-8'
+        },
+        body: JSON.stringify({ name: safeName, parents: [folderId] })
+      });
+      if (!initRes.ok) {
+        const t = await initRes.text().catch(() => '');
+        throw new Error(`Google Drive session failed (${initRes.status}): ${t.slice(0, 120)}`);
+      }
+      uploadUrl = initRes.headers.get('Location') || '';
+      if (!uploadUrl) throw new Error('Google Drive resumable Location missing');
+      method = 'PUT';
+      headers = { 'Content-Type': 'application/octet-stream' };
+    }
+
+    const nativeRes = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.nativeUploadWaiters.delete(transferId)) {
+          reject(new Error(`Native upload timed out after ${NATIVE_WAIT_TIMEOUT / 1000}s`));
+        }
+      }, NATIVE_WAIT_TIMEOUT);
+      this.nativeUploadWaiters.set(transferId, { resolve, reject, timer });
+      try {
+        window.AuraSyncAndroid.uploadContentUri(transferId, item.uri, uploadUrl, method, JSON.stringify(headers));
+      } catch (err) {
+        clearTimeout(timer);
+        this.nativeUploadWaiters.delete(transferId);
+        reject(err);
+      }
+    });
+
+    const meta = nativeRes.payload ? JSON.parse(nativeRes.payload) : {};
+    if (providerId === 'google' && meta.id) {
+      // Safeguard against root parent if backend ignored session parent
+      const parents = Array.isArray(meta.parents) ? meta.parents : [];
+      if (parents.length > 0 && !parents.includes(folderId)) {
+        await fetch(`https://www.googleapis.com/drive/v3/files/${meta.id}?addParents=${encodeURIComponent(folderId)}&removeParents=${encodeURIComponent(parents.join(','))}`, {
+          method: 'PATCH',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: safeName })
+        }).catch(() => {});
+      }
+    }
+
+    const cloudFileId = meta.id || meta.path_display || meta.path_lower || null;
+    const downloadUrl =
+      providerId === 'google' && meta.id
+        ? `https://www.googleapis.com/drive/v3/files/${meta.id}?alt=media`
+        : providerId === 'onedrive' && meta.id
+        ? `https://graph.microsoft.com/v1.0/me/drive/items/${meta.id}/content`
+        : null;
+
+    return {
+      id: `${providerId === 'google' ? 'gd' : providerId === 'onedrive' ? 'od' : 'db'}_${cloudFileId || Date.now()}_${index}`,
+      cloudFileId,
+      provider: providerId,
+      name: meta.name || safeName,
+      type: this.classifyFileType(safeName, meta.mimeType || ''),
+      sizeMB: item.sizeMB != null ? Number(item.sizeMB) : (meta.size ? Math.max(0.1, Number((Number(meta.size) / 1048576).toFixed(1))) : 0),
+      uploadedAt: Date.now(),
+      cloudFolder: MOBILE_FOLDER_NAME,
+      preview: meta.thumbnailLink || null,
+      downloadUrl,
+      status: 'synced'
+    };
+  }
+
+  async uploadFilesReal(rawFiles, onProgress = null, options = {}) {
     const fileArray = Array.from(rawFiles || []);
     if (fileArray.length === 0) return [];
+
+    if (!this.isOnline) {
+      throw new Error('Offline — uploads will retry when connection returns');
+    }
+
+    if (options.enforcePreconditions) {
+      const check = await this.checkBackupPreconditions();
+      if (!check.allowed) {
+        throw new Error(check.reasons.join(', ') || 'Backup preconditions not met');
+      }
+    }
 
     const activeAccount = this.accounts.find((a) => a.id === this.settings.selectedCloud) || this.accounts[0];
     if (!activeAccount) {
@@ -1029,6 +1722,8 @@ class MobileEngine {
     }
 
     const uploadedResults = [];
+    const failedResults = [];
+
     for (let i = 0; i < fileArray.length; i++) {
       const f = fileArray[i];
       if (onProgress) {
@@ -1040,66 +1735,87 @@ class MobileEngine {
         });
       }
 
-      if (f instanceof File || f instanceof Blob) {
-        const item = await this._uploadSingleBrowserFile(providerId, token, folderId, f);
-        uploadedResults.push(item);
-      } else if (f && f.uri && typeof window !== 'undefined' && window.AuraSyncAndroid?.uploadContentUri) {
-        const transferId = `tx_${Date.now()}_${i}`;
-        let uploadUrl = '';
-        let method = 'POST';
-        let headers = { Authorization: `Bearer ${token}` };
-
-        if (providerId === 'onedrive') {
-          uploadUrl = `https://graph.microsoft.com/v1.0/me/drive/items/${folderId}:/${encodeURIComponent(f.name)}:/content`;
-          method = 'PUT';
-          headers['Content-Type'] = 'application/octet-stream';
-        } else if (providerId === 'dropbox') {
-          uploadUrl = 'https://content.dropboxapi.com/2/files/upload';
-          headers['Content-Type'] = 'application/octet-stream';
-          headers['Dropbox-API-Arg'] = JSON.stringify({ path: `${folderId}/${f.name}`, mode: 'overwrite', autorename: false, mute: true });
+      try {
+        let item = null;
+        if (f instanceof File || f instanceof Blob) {
+          item = await this._uploadSingleBrowserFile(providerId, token, folderId, f, (sent, total) => {
+            if (onProgress && total > 0) {
+              const fileFrac = sent / total;
+              onProgress({
+                done: i,
+                total: fileArray.length,
+                percent: Math.min(99, Math.round(((i + fileFrac) / fileArray.length) * 100)),
+                currentName: f.name || ''
+              });
+            }
+          });
+        } else if (f && f.text && typeof f.text === 'string') {
+          const noteName = f.name || `shared_note_${Date.now()}.txt`;
+          const noteFile = typeof File === 'function'
+            ? new File([f.text], noteName, { type: 'text/plain;charset=utf-8' })
+            : Object.assign(new Blob([f.text], { type: 'text/plain;charset=utf-8' }), { name: noteName });
+          item = await this._uploadSingleBrowserFile(providerId, token, folderId, noteFile);
+        } else if (f && f.uri && typeof window !== 'undefined' && window.AuraSyncAndroid?.uploadContentUri) {
+          item = await this._uploadNativeContentUri(providerId, token, folderId, f, i);
         } else {
-          uploadUrl = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=media';
-          headers['Content-Type'] = 'application/octet-stream';
+          throw new Error(`File "${f?.name || 'item'}" requires re-selection from device`);
         }
 
-        const nativeRes = await new Promise((resolve, reject) => {
-          this.nativeUploadWaiters.set(transferId, { resolve, reject });
-          window.AuraSyncAndroid.uploadContentUri(transferId, f.uri, uploadUrl, method, JSON.stringify(headers));
-        });
-        const meta = nativeRes.payload ? JSON.parse(nativeRes.payload) : {};
-        if (providerId === 'google' && meta.id && f.name) {
-          await fetch(`https://www.googleapis.com/drive/v3/files/${meta.id}?addParents=${encodeURIComponent(folderId)}`, {
-            method: 'PATCH',
-            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name: f.name })
-          }).catch(() => {});
+        if (item) {
+          uploadedResults.push(item);
+          // Save each succeeded upload immediately so partial batch progress is never lost
+          this.saveUploadedFiles([item, ...this.uploadedFiles]);
+          if (f.id) {
+            this._removeUploadFailureById(f.id);
+          }
         }
-        uploadedResults.push({
-          id: `${providerId}_${meta.id || Date.now()}_${i}`,
-          cloudFileId: meta.id || meta.path_display || null,
+      } catch (err) {
+        const failId = f?.id || `fail_${Date.now()}_${i}`;
+        if (f instanceof File || f instanceof Blob) {
+          this.pickedFileMap.set(failId, f);
+        }
+        const failRec = {
+          id: failId,
+          name: f?.name || `File_${i + 1}`,
+          sizeMB: f instanceof File || f instanceof Blob ? Number((f.size / 1048576).toFixed(1)) : (f?.sizeMB ?? 0),
+          type: f?.type ? this.classifyFileType(f.name, f.type) : 'doc',
+          uri: f?.uri || null,
+          text: f?.text || null,
           provider: providerId,
-          name: f.name,
-          type: this.classifyFileType(f.name),
-          sizeMB: f.sizeMB || 1.0,
-          uploadedAt: Date.now(),
-          cloudFolder: MOBILE_FOLDER_NAME,
-          preview: null,
-          status: 'synced'
-        });
+          error: err?.message || 'Upload failed',
+          failedAt: Date.now(),
+          canRetry: Boolean(f instanceof File || f instanceof Blob || f?.uri || f?.text)
+        };
+        failedResults.push(failRec);
+        this._recordUploadFailure(failRec);
       }
     }
 
-    const updated = [...uploadedResults, ...this.uploadedFiles];
-    this.saveUploadedFiles(updated);
-
     if (onProgress) {
       onProgress({
-        done: fileArray.length,
+        done: uploadedResults.length,
         total: fileArray.length,
         percent: 100,
         currentName: ''
       });
     }
+
+    if (uploadedResults.length > 0 && this.settings.permissions?.notifications !== false) {
+      this.notifyTransferComplete(
+        'AuraSync',
+        `${uploadedResults.length} file(s) backed up to ${MOBILE_FOLDER_NAME}`
+      ).catch(() => {});
+    }
+
+    if (failedResults.length > 0) {
+      const firstErr = failedResults[0].error || 'Upload error';
+      throw new Error(
+        uploadedResults.length > 0
+          ? `${uploadedResults.length} uploaded, ${failedResults.length} failed (${firstErr})`
+          : firstErr
+      );
+    }
+
     return uploadedResults;
   }
 
@@ -1126,113 +1842,343 @@ class MobileEngine {
     return updated;
   }
 
-  async deleteUploadedFile(fileId) {
+  async deleteUploadedFile(fileId, options = {}) {
+    const { localOnly = false, respectZeroDelete = false } = options || {};
     const target = this.uploadedFiles.find((f) => f.id === fileId);
-    if (target && target.cloudFileId && target.provider) {
+    if (!target) return this.uploadedFiles;
+
+    if (localOnly) {
+      const updated = this.uploadedFiles.filter((f) => f.id !== fileId);
+      this.saveUploadedFiles(updated);
+      return updated;
+    }
+
+    if (
+      respectZeroDelete &&
+      (
+        this.settings?.deleteFromPhoneKeepsCloud ||
+        this.settings?.syncMode === 'zero_delete' ||
+        this.settings?.syncMode === 'safe'
+      )
+    ) {
+      return this.uploadedFiles;
+    }
+
+    if (target.cloudFileId && target.provider) {
       const token = await this.ensureValidToken(target.provider);
-      if (token) {
-        try {
-          if (target.provider === 'google') {
-            await fetch(`https://www.googleapis.com/drive/v3/files/${target.cloudFileId}`, {
-              method: 'PATCH',
-              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ trashed: true })
-            });
-          } else if (target.provider === 'onedrive') {
-            await fetch(`https://graph.microsoft.com/v1.0/me/drive/items/${target.cloudFileId}`, {
-              method: 'DELETE',
-              headers: { Authorization: `Bearer ${token}` }
-            });
-          } else if (target.provider === 'dropbox') {
-            await fetch('https://api.dropboxapi.com/2/files/delete_v2', {
-              method: 'POST',
-              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ path: target.cloudFileId })
-            });
-          }
-        } catch (_) {}
+      if (!token) {
+        throw new Error(`Authentication required to delete "${target.name}" from ${target.provider}`);
+      }
+      let res = null;
+      if (target.provider === 'google') {
+        res = await fetch(`https://www.googleapis.com/drive/v3/files/${target.cloudFileId}`, {
+          method: 'PATCH',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ trashed: true })
+        });
+      } else if (target.provider === 'onedrive') {
+        res = await fetch(`https://graph.microsoft.com/v1.0/me/drive/items/${target.cloudFileId}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` }
+        });
+      } else if (target.provider === 'dropbox') {
+        res = await fetch('https://api.dropboxapi.com/2/files/delete_v2', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: target.cloudFileId })
+        });
+      }
+      if (res && !res.ok && res.status !== 404) {
+        const txt = await res.text().catch(() => '');
+        throw new Error(`Cloud delete failed (${res.status}): ${txt.slice(0, 120)}`);
       }
     }
-    const updated = this.uploadedFiles.filter(f => f.id !== fileId);
+
+    const updated = this.uploadedFiles.filter((f) => f.id !== fileId);
     this.saveUploadedFiles(updated);
     return updated;
+  }
+
+  async _downloadNative(fileName, url, method, headersObj) {
+    const transferId = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    if (window.AuraSyncAndroid?.downloadCloudFileReal) {
+      return await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (this.nativeDownloadWaiters.delete(transferId)) {
+            reject(new Error(`Native download timed out for ${fileName}`));
+          }
+        }, NATIVE_WAIT_TIMEOUT);
+        this.nativeDownloadWaiters.set(transferId, { resolve, reject, timer });
+        try {
+          window.AuraSyncAndroid.downloadCloudFileReal(
+            transferId,
+            fileName,
+            url,
+            method || 'GET',
+            JSON.stringify(headersObj || {})
+          );
+        } catch (err) {
+          clearTimeout(timer);
+          this.nativeDownloadWaiters.delete(transferId);
+          reject(err);
+        }
+      });
+    }
+    if (window.AuraSyncAndroid?.downloadCloudFileWithAuth) {
+      const auth = headersObj?.Authorization || '';
+      const bearer = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+      window.AuraSyncAndroid.downloadCloudFileWithAuth(fileName, url, bearer);
+      return true;
+    }
+    return false;
   }
 
   async downloadCloudFile(file) {
     if (!file) throw new Error('File missing');
     const prov = file.provider || 'google';
     const token = await this.ensureValidToken(prov);
+    if (!token) throw new Error('Authentication expired — please sign in again');
 
-    if (file.downloadUrl && token) {
-      const sendAuth = !(prov === 'onedrive' && !String(file.downloadUrl).startsWith('https://graph.microsoft.com/'));
-      if (typeof window !== 'undefined' && window.AuraSyncAndroid?.downloadCloudFileWithAuth) {
-        window.AuraSyncAndroid.downloadCloudFileWithAuth(file.name, file.downloadUrl, sendAuth ? token : '');
+    if (prov === 'dropbox' && file.cloudFileId) {
+      const dropboxHeaders = {
+        Authorization: `Bearer ${token}`,
+        'Dropbox-API-Arg': encodeDropboxArg({ path: file.cloudFileId })
+      };
+      if (typeof window !== 'undefined' && window.AuraSyncAndroid?.downloadCloudFileReal) {
+        await this._downloadNative(file.name, 'https://content.dropboxapi.com/2/files/download', 'POST', dropboxHeaders);
         return true;
       }
-      const res = await fetch(file.downloadUrl, {
-        headers: sendAuth ? { Authorization: `Bearer ${token}` } : {}
-      });
-      if (!res.ok) throw new Error(`Download failed (${res.status})`);
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = file.name;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
-      return true;
-    }
-
-    if (prov === 'dropbox' && token && file.cloudFileId) {
       const res = await fetch('https://content.dropboxapi.com/2/files/download', {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Dropbox-API-Arg': JSON.stringify({ path: file.cloudFileId })
-        }
+        headers: dropboxHeaders
       });
       if (!res.ok) throw new Error(`Dropbox download failed (${res.status})`);
       const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = file.name;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      this._triggerBrowserBlobDownload(blob, file.name);
       return true;
     }
 
-    throw new Error('Cloud token or download URL unavailable for this file');
+    if (file.downloadUrl) {
+      const sendAuth = !(prov === 'onedrive' && !String(file.downloadUrl).startsWith('https://graph.microsoft.com/'));
+      const headers = sendAuth ? { Authorization: `Bearer ${token}` } : {};
+      if (typeof window !== 'undefined' && (window.AuraSyncAndroid?.downloadCloudFileReal || window.AuraSyncAndroid?.downloadCloudFileWithAuth)) {
+        await this._downloadNative(file.name, file.downloadUrl, 'GET', headers);
+        return true;
+      }
+      const res = await fetch(file.downloadUrl, { headers });
+      if (!res.ok) throw new Error(`Download failed (${res.status})`);
+      const blob = await res.blob();
+      this._triggerBrowserBlobDownload(blob, file.name);
+      return true;
+    }
+
+    throw new Error('Download URL unavailable for this file');
+  }
+
+  _triggerBrowserBlobDownload(blob, fileName) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
 
   async downloadAllCloudFiles(onProgress = null) {
     const files = this.uploadedFiles || [];
+    if (files.length === 0) return 0;
+    let succeeded = 0;
+    let lastErr = null;
     for (let i = 0; i < files.length; i++) {
       if (onProgress) onProgress(Math.round(((i + 0.5) / files.length) * 100));
-      await this.downloadCloudFile(files[i]).catch(() => {});
+      try {
+        await this.downloadCloudFile(files[i]);
+        succeeded++;
+      } catch (err) {
+        lastErr = err;
+      }
     }
     if (onProgress) onProgress(100);
-    return files.length;
+    if (succeeded === 0 && lastErr) {
+      throw lastErr;
+    }
+    return succeeded;
   }
 
-  async clearMobileCloudFiles() {
+  async clearMobileCloudFiles(options = {}) {
+    const { localOnly = false, respectZeroDelete = false } = options || {};
+    if (localOnly) {
+      this.saveUploadedFiles([]);
+      return [];
+    }
+
     const existing = [...(this.uploadedFiles || [])];
+    const failures = [];
     for (const file of existing) {
-      if (file.cloudFileId && file.provider) {
-        await this.deleteUploadedFile(file.id).catch(() => {});
+      try {
+        await this.deleteUploadedFile(file.id, { localOnly: false, respectZeroDelete });
+      } catch (err) {
+        failures.push({ name: file.name, error: err?.message || 'Delete failed' });
       }
+    }
+    if (failures.length > 0) {
+      throw new Error(`Failed to delete ${failures.length} cloud file(s): ${failures[0].error}`);
     }
     this.saveUploadedFiles([]);
     return [];
   }
 
+  async freeSpaceCleanup() {
+    const backedUpFiles = (this.uploadedFiles || []).filter((f) => f.status === 'synced' || Boolean(f.cloudFileId));
+    const backedUpMB = Number(backedUpFiles.reduce((acc, f) => acc + (Number(f.sizeMB) || 0), 0).toFixed(1));
+
+    const stagedCount = (this.stagedShareFiles || []).length;
+    const stagedBytes = (this.stagedShareFiles || []).reduce((acc, f) => {
+      const picked = this.pickedFileMap.get(f.id);
+      if (picked && typeof picked.size === 'number') return acc + picked.size;
+      return acc + Math.round((Number(f.sizeMB) || 0) * 1048576);
+    }, 0);
+
+    this.clearStagedShare();
+    this.clearUploadFailures();
+
+    return {
+      success: true,
+      freedCount: stagedCount,
+      freedBytes: stagedBytes,
+      freedMB: Number((stagedBytes / 1048576).toFixed(2)),
+      backedUpCount: backedUpFiles.length,
+      backedUpMB,
+      manualGalleryCleanupRequired: true
+    };
+  }
+
+  // ─── Offline Queue & Backup Preconditions ────────────────────────────────────
+
+  loadUploadFailures() {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_FAILURES);
+      if (saved) return JSON.parse(saved);
+    } catch (_) {}
+    return [];
+  }
+
+  saveUploadFailures(list) {
+    this.uploadFailures = Array.isArray(list) ? list : [];
+    try {
+      localStorage.setItem(STORAGE_KEY_FAILURES, JSON.stringify(this.uploadFailures));
+    } catch (_) {}
+    this.notifyListeners('files_updated', this.uploadedFiles);
+  }
+
+  _recordUploadFailure(rec) {
+    const filtered = (this.uploadFailures || []).filter((f) => f.id !== rec.id);
+    this.saveUploadFailures([rec, ...filtered].slice(0, 200));
+  }
+
+  _removeUploadFailureById(id) {
+    if (!id || !this.uploadFailures || this.uploadFailures.length === 0) return;
+    const next = this.uploadFailures.filter((f) => f.id !== id);
+    if (next.length !== this.uploadFailures.length) {
+      this.saveUploadFailures(next);
+    }
+  }
+
+  clearUploadFailures() {
+    this.saveUploadFailures([]);
+  }
+
+  async retryFailedUploads(onProgress = null) {
+    const failures = [...(this.uploadFailures || [])];
+    if (failures.length === 0) {
+      return { attempted: 0, succeeded: 0, failed: 0, remainingFailures: [] };
+    }
+    const payload = failures.map((item) => this.pickedFileMap.get(item.id) || item).filter((item) => (
+      (item instanceof File) || (item instanceof Blob) || Boolean(item.uri) || Boolean(item.text)
+    ));
+    if (payload.length === 0) {
+      throw new Error('Failed files require re-selection from your device');
+    }
+
+    let succeeded = 0;
+    try {
+      const res = await this.uploadFilesReal(payload, onProgress);
+      succeeded = res.length;
+    } catch (err) {
+      const remaining = this.uploadFailures || [];
+      return {
+        attempted: payload.length,
+        succeeded: Math.max(0, payload.length - remaining.length),
+        failed: remaining.length,
+        remainingFailures: remaining,
+        error: err?.message
+      };
+    }
+    return {
+      attempted: payload.length,
+      succeeded,
+      failed: (this.uploadFailures || []).length,
+      remainingFailures: this.uploadFailures || []
+    };
+  }
+
+  async checkBackupPreconditions() {
+    const reasons = [];
+    const warnings = [];
+    const online = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+    this.isOnline = online;
+    if (!online) reasons.push('offline');
+
+    let wifiStatus = 'unknown';
+    const conn = typeof navigator !== 'undefined'
+      ? (navigator.connection || navigator.mozConnection || navigator.webkitConnection)
+      : null;
+    if (conn) {
+      wifiStatus = conn.type || conn.effectiveType || 'available';
+      if (this.settings.wifiOnly && conn.type === 'cellular') {
+        reasons.push('wifi_required');
+      }
+    } else {
+      wifiStatus = 'unavailable';
+      if (this.settings.wifiOnly) warnings.push('network_type_unavailable');
+    }
+
+    let batteryChecked = false;
+    let charging = null;
+    let batteryLevel = null;
+    if (typeof navigator !== 'undefined' && typeof navigator.getBattery === 'function') {
+      try {
+        const bat = await navigator.getBattery();
+        batteryChecked = true;
+        charging = Boolean(bat.charging);
+        batteryLevel = typeof bat.level === 'number' ? Math.round(bat.level * 100) : null;
+        if (this.settings.chargingOnly && !charging) {
+          reasons.push('charging_required');
+        }
+      } catch (_) {
+        warnings.push('battery_api_blocked');
+      }
+    } else {
+      warnings.push('battery_api_unavailable');
+    }
+
+    return {
+      allowed: reasons.length === 0,
+      reasons,
+      warnings,
+      isOnline: online,
+      wifiStatus,
+      batteryChecked,
+      charging,
+      batteryLevel
+    };
+  }
+
   // ─── In-App APK Auto-Update ──────────────────────────────────────────────────
 
-  async checkForMobileUpdates(currentVersion = '1.0.65') {
+  async checkForMobileUpdates(currentVersion = '1.0.68') {
     try {
       const res = await fetch(GITHUB_RELEASES_API, {
         headers: { Accept: 'application/vnd.github.v3+json' }
@@ -1272,6 +2218,12 @@ class MobileEngine {
     }
   }
 
+  cancelUpdateInstallation() {
+    if (typeof window !== 'undefined') {
+      delete window.onAuraSyncUpdateProgress;
+    }
+  }
+
   triggerUpdateInstallation(updateInfo, onProgress, onDone, onError) {
     if (!updateInfo || !updateInfo.apkUrl) {
       if (onError) onError(new Error('No APK URL'));
@@ -1291,7 +2243,12 @@ class MobileEngine {
           if (onDone) onDone();
         }
       };
-      window.AuraSyncAndroid.installUpdateApk(updateInfo.apkUrl, updateInfo.sha256 || '');
+      try {
+        window.AuraSyncAndroid.installUpdateApk(updateInfo.apkUrl, updateInfo.sha256 || '');
+      } catch (err) {
+        delete window.onAuraSyncUpdateProgress;
+        if (onError) onError(err);
+      }
       return;
     }
 
@@ -1322,38 +2279,197 @@ class MobileEngine {
     this.notifyListeners('share_staged', this.stagedShareFiles);
   }
 
+  _mergeIncomingShareItems(incoming) {
+    const existing = this.stagedShareFiles || [];
+    const seen = new Set(existing.map((f) => f.uri || f.id));
+    const uniqueNew = incoming.filter((f) => f && !seen.has(f.uri || f.id));
+    if (uniqueNew.length > 0) {
+      this.saveStagedShareFiles([...uniqueNew, ...existing]);
+    }
+  }
+
+  stagePickedFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return [];
+    const now = Date.now();
+    const newItems = files.map((file, idx) => {
+      const itemId = `local_${now}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      this.pickedFileMap.set(itemId, file);
+      return {
+        id: itemId,
+        name: file.name || `file_${idx + 1}`,
+        type: this.classifyFileType(file.name, file.type || ''),
+        sizeMB: Number((Number(file.size || 0) / 1048576).toFixed(1)),
+        status: 'ready',
+        hasLocalPayload: true
+      };
+    });
+    const combined = [...newItems, ...(this.stagedShareFiles || [])];
+    this.saveStagedShareFiles(combined);
+    return newItems;
+  }
+
+  getPickedFile(id) {
+    return this.pickedFileMap.get(id) || null;
+  }
+
+  removeStagedShare(id) {
+    const failedIds = new Set((this.uploadFailures || []).map((f) => f.id));
+    if (!failedIds.has(id)) {
+      this.pickedFileMap.delete(id);
+    }
+    const next = (this.stagedShareFiles || []).filter((f) => f.id !== id);
+    this.saveStagedShareFiles(next);
+    return next;
+  }
+
   clearStagedShare() {
+    const failedIds = new Set((this.uploadFailures || []).map((f) => f.id));
+    for (const key of this.pickedFileMap.keys()) {
+      if (!failedIds.has(key)) {
+        this.pickedFileMap.delete(key);
+      }
+    }
     this.saveStagedShareFiles([]);
   }
 
   receiveShareIntent() {
-    if (typeof window !== 'undefined' && window.__aurasync_share_intent) {
-      const files = window.__aurasync_share_intent;
-      delete window.__aurasync_share_intent;
-      if (Array.isArray(files) && files.length > 0) {
-        this.saveStagedShareFiles(files);
-        return files;
+    const collected = [];
+    if (typeof window !== 'undefined') {
+      if (Array.isArray(window.__aurasync_share_intent)) {
+        collected.push(...window.__aurasync_share_intent);
+        delete window.__aurasync_share_intent;
       }
+      if (Array.isArray(window.__aurasync_pending_shares)) {
+        collected.push(...window.__aurasync_pending_shares);
+        delete window.__aurasync_pending_shares;
+      }
+      if (window.AuraSyncAndroid?.getPendingSharedFiles) {
+        try {
+          const raw = window.AuraSyncAndroid.getPendingSharedFiles();
+          if (raw && raw !== '[]') {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) collected.push(...parsed);
+          }
+        } catch (_) {}
+      }
+    }
+    if (collected.length > 0) {
+      this._mergeIncomingShareItems(collected);
     }
     return this.stagedShareFiles || [];
   }
 
-  // ─── Permissions ─────────────────────────────────────────────────────────────
+  // ─── Notifications & Permissions ─────────────────────────────────────────────
+
+  async notifyTransferComplete(title = 'AuraSync', body = '') {
+    try {
+      if (this.settings.permissions?.notifications === false) return false;
+      if (typeof window !== 'undefined' && window.AuraSyncAndroid?.showLocalNotification) {
+        window.AuraSyncAndroid.showLocalNotification(String(title || 'AuraSync'), String(body || ''));
+        return true;
+      }
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        if (navigator.serviceWorker?.ready) {
+          const reg = await navigator.serviceWorker.ready;
+          if (reg && reg.showNotification) {
+            await reg.showNotification(title, { body, icon: './pwa-icon.png' });
+            return true;
+          }
+        }
+        new Notification(title, { body, icon: './pwa-icon.png' });
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  async getPermissionsStatus() {
+    if (typeof window !== 'undefined' && window.AuraSyncAndroid?.checkPermissionsStatus) {
+      try {
+        const parsed = JSON.parse(window.AuraSyncAndroid.checkPermissionsStatus() || '{}');
+        return {
+          photos: Boolean(parsed.photos),
+          videos: Boolean(parsed.videos),
+          audio: Boolean(parsed.audio),
+          allFiles: Boolean(parsed.allFiles),
+          notifications: Boolean(parsed.notifications)
+        };
+      } catch (_) {}
+    }
+    const webNotif = typeof window !== 'undefined' && 'Notification' in window
+      ? Notification.permission === 'granted'
+      : Boolean(this.settings.permissions?.notifications);
+    return {
+      ...(this.settings.permissions || {}),
+      notifications: webNotif
+    };
+  }
+
+  requestAllFilesPermission() {
+    if (typeof window !== 'undefined' && window.AuraSyncAndroid?.requestAllFilesPermission) {
+      try { window.AuraSyncAndroid.requestAllFilesPermission(); } catch (_) {}
+    }
+  }
 
   async requestAllPermissions() {
+    let updatedPerms = null;
+
     if (typeof window !== 'undefined' && window.AuraSyncAndroid?.requestStoragePermissions) {
-      try { window.AuraSyncAndroid.requestStoragePermissions(); } catch (_) {}
+      updatedPerms = await new Promise((resolve) => {
+        let done = false;
+        const finish = (perms) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          delete window.onAuraSyncPermissionsResult;
+          resolve(perms);
+        };
+        const timer = setTimeout(async () => {
+          finish(await this.getPermissionsStatus());
+        }, 12000);
+
+        window.onAuraSyncPermissionsResult = (res) => {
+          finish({
+            photos: Boolean(res?.photos),
+            videos: Boolean(res?.videos),
+            audio: Boolean(res?.audio),
+            allFiles: Boolean(res?.allFiles),
+            notifications: Boolean(res?.notifications)
+          });
+        };
+
+        try {
+          window.AuraSyncAndroid.requestStoragePermissions();
+        } catch (_) {
+          finish({ photos: false, videos: false, audio: false, allFiles: false, notifications: false });
+        }
+      });
+    } else {
+      let notifGranted = false;
+      if (typeof window !== 'undefined' && 'Notification' in window) {
+        if (Notification.permission === 'granted') notifGranted = true;
+        else if (Notification.permission === 'default') {
+          try {
+            const p = await Notification.requestPermission();
+            notifGranted = p === 'granted';
+          } catch (_) {}
+        }
+      }
+      updatedPerms = {
+        photos:        true,
+        videos:        true,
+        audio:         true,
+        allFiles:      false,
+        notifications: notifGranted
+      };
     }
 
-    const updatedPerms = {
-      photos:        true,
-      videos:        true,
-      audio:         true,
-      allFiles:      true,
-      notifications: true
-    };
-
-    this.saveSettings({ permsGranted: true, permissions: updatedPerms });
+    const granted = Boolean(updatedPerms.photos || updatedPerms.videos || updatedPerms.audio || updatedPerms.allFiles);
+    try {
+      localStorage.setItem(STORAGE_KEY_PERMS_OK, granted ? 'true' : 'false');
+    } catch (_) {}
+    this.saveSettings({ permsGranted: granted, permissions: updatedPerms });
     return updatedPerms;
   }
 
@@ -1361,10 +2477,20 @@ class MobileEngine {
 
   subscribe(listener) {
     this.listeners.add(listener);
+    if (this.queuedStartupEvents.length > 0) {
+      const pending = [...this.queuedStartupEvents];
+      this.queuedStartupEvents = [];
+      for (const item of pending) {
+        try { listener(item.event, item.data); } catch (_) {}
+      }
+    }
     return () => this.listeners.delete(listener);
   }
 
   notifyListeners(event, data) {
+    if (this.listeners.size === 0 && (event === 'auth_error' || event === 'auth_success')) {
+      this.queuedStartupEvents.push({ event, data });
+    }
     for (const listener of this.listeners) {
       try { listener(event, data); } catch (_) {}
     }

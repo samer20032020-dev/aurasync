@@ -1,47 +1,48 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useTranslation } from '../../i18n';
 import MobileCloudBackdrop from './MobileCloudBackdrop';
+import {
+  MobileBottomSheet,
+  MobileButton,
+  MobileCard,
+  MobileCloudIcon,
+  MobileProgressBar,
+  MobileStatusPill,
+  mt,
+  triggerHaptic,
+} from './mobileUi';
 import { mobileEngine, AURASYNC_MOBILE_FOLDER } from '../../mobile/mobileEngine';
 
-// ─── 3 Official Cloud Icons Matching User's Screenshot ──────────────────────
-const DropboxIcon = ({ size = 32 }) => (
-  <svg viewBox="0 0 24 24" width={size} height={size} fill="#0061ff">
-    <path d="M6 2L0 6l6 4 6-4-6-4zm12 0l-6 4 6 4 6-4-6-4zM0 14l6 4 6-4-6-4-6 4zm18-4l-6 4 6 4 6-4-6-4zM6 19l6 4 6-4-6-4-6 4z" />
-  </svg>
-);
-
-const MicrosoftIcon = ({ size = 30 }) => (
-  <svg viewBox="0 0 24 24" width={size} height={size}>
-    <path fill="#F25022" d="M1 1h10v10H1z" />
-    <path fill="#7FBA00" d="M13 1h10v10H13z" />
-    <path fill="#00A4EF" d="M1 13h10v10H1z" />
-    <path fill="#FFB900" d="M13 13h10v10H1z" />
-  </svg>
-);
-
-const GoogleIcon = ({ size = 32 }) => (
-  <svg viewBox="0 0 24 24" width={size} height={size}>
-    <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-    <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-    <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-    <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-  </svg>
-);
+const PROVIDERS = [
+  { id: 'dropbox', icon: 'dropbox', shortLabel: 'Dropbox', fullLabel: 'Dropbox', accent: '#0061FF' },
+  { id: 'onedrive', icon: 'onedrive', shortLabel: 'OneDrive', fullLabel: 'Microsoft OneDrive', accent: '#0284C7' },
+  { id: 'google', icon: 'google', shortLabel: 'Google', fullLabel: 'Google Drive', accent: '#4285F4' },
+];
 
 export default function MobileCloudLogin({
   theme = 'dark',
-  version = '1.0.67',
+  isDark: isDarkProp,
+  liteMode: liteModeProp,
+  language: langProp,
+  isRtl: isRtlProp,
+  version = '1.0.68',
   onLoginSuccess,
+  onContinueGuest,
+  onClose,
   onShowToast,
+  showToast,
 }) {
-  const { language } = useTranslation();
-  const isRtl = language === 'ar';
-  const isDark = theme === 'dark';
+  const { language: ctxLanguage } = useTranslation();
+  const effectiveLang = langProp || ctxLanguage || mobileEngine.settings?.language || 'ar';
+  const isRtl = typeof isRtlProp === 'boolean' ? isRtlProp : effectiveLang === 'ar';
+  const isDark = typeof isDarkProp === 'boolean' ? isDarkProp : theme !== 'light';
+  const liteMode = typeof liteModeProp === 'boolean' ? liteModeProp : Boolean(mobileEngine.settings?.liteMode);
+  const notifyToast = onShowToast || showToast;
 
-  // Active logging in provider: null | 'google' | 'onedrive' | 'mega'
   const [activeLoggingProvider, setActiveLoggingProvider] = useState(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [failedProvider, setFailedProvider] = useState(null);
+  const [needsWebSetupHelp, setNeedsWebSetupHelp] = useState(false);
 
   // In-App Auto Updates State
   const [availableUpdate, setAvailableUpdate] = useState(() => mobileEngine.cachedUpdate || null);
@@ -49,44 +50,70 @@ export default function MobileCloudLogin({
   const [isUpdating, setIsUpdating] = useState(false);
   const [updateProgress, setUpdateProgress] = useState(null);
   const [updateStatus, setUpdateStatus] = useState('');
+  const [updateError, setUpdateError] = useState('');
 
-  const triggerHaptic = useCallback((ms = 18) => {
-    try {
-      if (window.AuraSyncAndroid?.vibrate) window.AuraSyncAndroid.vibrate(ms);
-      else if (navigator.vibrate) navigator.vibrate(ms);
-    } catch (_) {}
+  // In-screen Web / iPhone Setup & Session Import Sheet
+  const [showSetupSheet, setShowSetupSheet] = useState(false);
+  const [customGoogleId, setCustomGoogleId] = useState(() => mobileEngine.getCustomOAuthConfig('google').clientId || '');
+  const [customGoogleSecret, setCustomGoogleSecret] = useState(() => mobileEngine.getCustomOAuthConfig('google').clientSecret || '');
+  const [customDropboxKey, setCustomDropboxKey] = useState(() => mobileEngine.getCustomOAuthConfig('dropbox').clientId || '');
+  const [sessionTokenInput, setSessionTokenInput] = useState('');
+  const [isImportingSession, setIsImportingSession] = useState(false);
+  const [setupError, setSetupError] = useState('');
+
+  const runtimeInfo = useMemo(() => mobileEngine.getPlatformRuntime(), []);
+  const activeProviderRef = useRef(null);
+  const knownAccountIdsRef = useRef(new Set((mobileEngine.accounts || []).map((a) => a.id)));
+  const returnResetTimerRef = useRef(null);
+
+  useEffect(() => {
+    activeProviderRef.current = activeLoggingProvider;
+  }, [activeLoggingProvider]);
+
+  useEffect(() => {
+    return () => {
+      if (returnResetTimerRef.current) clearTimeout(returnResetTimerRef.current);
+    };
   }, []);
 
-  // Check for updates on mount
+  // Check for updates on mount & subscribe to update events
   useEffect(() => {
-    mobileEngine.checkForMobileUpdates(version).then(info => {
-      if (info && info.hasUpdate) {
+    let cancelled = false;
+    mobileEngine.checkForMobileUpdates(version).then((info) => {
+      if (!cancelled && info && info.hasUpdate) {
         setAvailableUpdate(info);
       }
-    });
+    }).catch(() => {});
 
     const unsub = mobileEngine.subscribe((event, data) => {
-      if (event === 'update_available') {
+      if (event === 'update_available' && data?.hasUpdate) {
         setAvailableUpdate(data);
       }
     });
 
-    return unsub;
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, [version]);
 
-  // Listen for native loopback OAuth callbacks
+  // Listen for OAuth completion & error events
   useEffect(() => {
     const unsub = mobileEngine.subscribe((event, data) => {
       if (event === 'auth_success' && data) {
+        if (returnResetTimerRef.current) {
+          clearTimeout(returnResetTimerRef.current);
+          returnResetTimerRef.current = null;
+        }
+        knownAccountIdsRef.current = new Set((mobileEngine.accounts || []).map((a) => a.id));
         setActiveLoggingProvider(null);
         setErrorMsg('');
         setFailedProvider(null);
-        triggerHaptic(50);
-        if (onShowToast) {
-          onShowToast(
-            isRtl
-              ? `✓ تم تسجيل الدخول بنجاح: ${data.email}`
-              : `✓ Signed in successfully: ${data.email}`,
+        setNeedsWebSetupHelp(false);
+        triggerHaptic(45);
+        if (notifyToast) {
+          notifyToast(
+            mt(isRtl, `✓ تم تسجيل الدخول بنجاح: ${data.email}`, `✓ Signed in successfully: ${data.email}`),
             'success'
           );
         }
@@ -94,74 +121,120 @@ export default function MobileCloudLogin({
           onLoginSuccess(data);
         }
       } else if (event === 'auth_error') {
-        const prov = activeLoggingProvider;
+        if (returnResetTimerRef.current) {
+          clearTimeout(returnResetTimerRef.current);
+          returnResetTimerRef.current = null;
+        }
+        const prov = activeProviderRef.current;
         setActiveLoggingProvider(null);
         setFailedProvider(prov || 'google');
-        triggerHaptic(120);
+        setNeedsWebSetupHelp(true);
+        triggerHaptic(80);
         setErrorMsg(
-          typeof data === 'string' && data.length < 60
-            ? data
-            : (isRtl ? 'لم تكتمل المصادقة عبر المتصفح' : 'Browser sign-in did not complete')
+          typeof data === 'string' && data.trim()
+            ? data.slice(0, 140)
+            : mt(isRtl, 'لم تكتمل المصادقة عبر المتصفح', 'Browser sign-in did not complete')
         );
       }
     });
 
     return unsub;
-  }, [activeLoggingProvider, isRtl, onLoginSuccess, onShowToast, triggerHaptic]);
+  }, [isRtl, notifyToast, onLoginSuccess]);
 
-  // Fast-track return: When user returns from Chrome / browser, immediately check and transition
+  // Recover cleanly when user returns from external browser / Chrome Custom Tab
   useEffect(() => {
-    const checkCompletedLogin = () => {
-      if (mobileEngine.accounts && mobileEngine.accounts.length > 0) {
+    const inspectBrowserReturn = () => {
+      const pendingProv = activeProviderRef.current;
+      if (!pendingProv) return;
+
+      const list = mobileEngine.accounts || [];
+      const newlyConnected = list.find(
+        (acc) =>
+          (acc.id === pendingProv || !knownAccountIdsRef.current.has(acc.id)) &&
+          !acc.needsReauth &&
+          acc.status !== 'needs_reauth'
+      );
+
+      if (newlyConnected) {
+        if (returnResetTimerRef.current) {
+          clearTimeout(returnResetTimerRef.current);
+          returnResetTimerRef.current = null;
+        }
+        knownAccountIdsRef.current = new Set(list.map((a) => a.id));
         setActiveLoggingProvider(null);
         setErrorMsg('');
         setFailedProvider(null);
         triggerHaptic(40);
         if (onLoginSuccess) {
-          onLoginSuccess(mobileEngine.accounts[0]);
+          onLoginSuccess(newlyConnected);
         }
+        return;
       }
+
+      // If user closed Chrome Custom Tab without completing OAuth, allow callback grace then unlock UI
+      if (returnResetTimerRef.current) clearTimeout(returnResetTimerRef.current);
+      returnResetTimerRef.current = setTimeout(() => {
+        if (!activeProviderRef.current) return;
+        const freshList = mobileEngine.accounts || [];
+        const matched = freshList.find(
+          (acc) => acc.id === activeProviderRef.current && !acc.needsReauth && acc.status !== 'needs_reauth'
+        );
+        if (matched) {
+          setActiveLoggingProvider(null);
+          if (onLoginSuccess) onLoginSuccess(matched);
+          return;
+        }
+        const cancelledProv = activeProviderRef.current;
+        setActiveLoggingProvider(null);
+        setFailedProvider(cancelledProv);
+        setErrorMsg(
+          mt(
+            isRtl,
+            'تم الرجوع قبل إكمال تسجيل الدخول. يمكنك المحاولة مجدداً أو استيراد جلسة.',
+            'Returned before sign-in finished. You can try again or import a session.'
+          )
+        );
+      }, 2200);
     };
 
-    // If native deep link returns to app via aurasync://
-    window.onAuraSyncBrowserReturned = () => {
-      checkCompletedLogin();
-      setTimeout(checkCompletedLogin, 150);
-      setTimeout(checkCompletedLogin, 400);
-    };
+    window.onAuraSyncBrowserReturned = inspectBrowserReturn;
+    window.onAuraSyncAppResumed = inspectBrowserReturn;
 
-    window.onAuraSyncAppResumed = () => {
-      checkCompletedLogin();
-      setTimeout(checkCompletedLogin, 200);
-    };
-
-    const handleFocus = () => {
-      checkCompletedLogin();
-      setTimeout(checkCompletedLogin, 300);
+    const handleFocus = () => inspectBrowserReturn();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        inspectBrowserReturn();
+      }
     };
 
     window.addEventListener('focus', handleFocus);
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        checkCompletedLogin();
-        setTimeout(checkCompletedLogin, 300);
-      }
-    };
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
+      if (returnResetTimerRef.current) clearTimeout(returnResetTimerRef.current);
       delete window.onAuraSyncBrowserReturned;
       delete window.onAuraSyncAppResumed;
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [onLoginSuccess, triggerHaptic]);
+  }, [isRtl, onLoginSuccess]);
 
-  // ─── DIRECT REAL OAUTH LOGIN FOR PROVIDERS ─────────────────────────────────
+  const handleCancelLogin = useCallback(() => {
+    triggerHaptic(15);
+    if (returnResetTimerRef.current) {
+      clearTimeout(returnResetTimerRef.current);
+      returnResetTimerRef.current = null;
+    }
+    setActiveLoggingProvider(null);
+    setFailedProvider(null);
+    setErrorMsg('');
+  }, []);
+
   const handleDirectLogin = async (provId) => {
-    triggerHaptic(30);
+    triggerHaptic(25);
     setErrorMsg('');
     setFailedProvider(null);
+    setNeedsWebSetupHelp(false);
     setActiveLoggingProvider(provId);
 
     // Electron Desktop preview: authenticate via desktop IPC directly
@@ -171,32 +244,49 @@ export default function MobileCloudLogin({
         if (res && res.success) {
           const email = res.user?.email || res.user?.name || `${provId} account`;
           const acc = mobileEngine.addAccount(provId, email);
+          await mobileEngine.ensureCloudFolder(provId).catch(() => {});
+          const hasMobileToken = Boolean(mobileEngine.tokens?.[provId]?.accessToken);
           setActiveLoggingProvider(null);
-          if (onShowToast) {
-            onShowToast(isRtl ? `✓ تم الربط بنجاح: ${email}` : `✓ Connected: ${email}`, 'success');
+          if (notifyToast) {
+            notifyToast(
+              hasMobileToken
+                ? mt(isRtl, `✓ تم الربط بنجاح: ${email}`, `✓ Connected: ${email}`)
+                : mt(
+                    isRtl,
+                    `✓ تم الربط في معاينة الكمبيوتر (${email}) — لرفع المتصفح المباشر أضف جلسة من الإعدادات`,
+                    `✓ Connected in Desktop Preview (${email}) — import a session in Settings for browser uploads`
+                  ),
+              hasMobileToken ? 'success' : 'info'
+            );
           }
           if (onLoginSuccess) onLoginSuccess(acc);
           return;
         }
         setActiveLoggingProvider(null);
         setFailedProvider(provId);
-        setErrorMsg((res && res.error) || (isRtl ? 'لم تكتمل المصادقة' : 'Sign-in cancelled'));
+        setErrorMsg((res && res.error) || mt(isRtl, 'تم إلغاء المصادقة', 'Sign-in cancelled'));
         return;
       } catch (err) {
         setActiveLoggingProvider(null);
         setFailedProvider(provId);
-        setErrorMsg(err.message || 'Sign-in error');
+        setErrorMsg(err?.message || mt(isRtl, 'خطأ في تسجيل الدخول', 'Sign-in error'));
         return;
       }
     }
 
     // Native Android APK loopback PKCE OAuth
     if (typeof window !== 'undefined' && window.AuraSyncAndroid?.startRealOAuth) {
-      const custom = mobileEngine.getCustomOAuthConfig(provId);
-      if (custom.clientId && window.AuraSyncAndroid.startRealOAuthWithClient) {
-        window.AuraSyncAndroid.startRealOAuthWithClient(provId, custom.clientId);
-      } else {
-        window.AuraSyncAndroid.startRealOAuth(provId);
+      try {
+        const custom = mobileEngine.getCustomOAuthConfig(provId);
+        if (custom.clientId && window.AuraSyncAndroid.startRealOAuthWithClient) {
+          window.AuraSyncAndroid.startRealOAuthWithClient(provId, custom.clientId);
+        } else {
+          window.AuraSyncAndroid.startRealOAuth(provId);
+        }
+      } catch (nativeErr) {
+        setActiveLoggingProvider(null);
+        setFailedProvider(provId);
+        setErrorMsg(nativeErr?.message || mt(isRtl, 'تعذر فتح متصفح المصادقة', 'Could not open sign-in browser'));
       }
       return;
     }
@@ -207,451 +297,716 @@ export default function MobileCloudLogin({
     } catch (webErr) {
       setActiveLoggingProvider(null);
       setFailedProvider(provId);
+      setNeedsWebSetupHelp(true);
+      const isGoogleWebReq = webErr?.message === 'Google_WEB_CLIENT_REQUIRED';
       setErrorMsg(
-        webErr?.message === 'Google_WEB_CLIENT_REQUIRED'
-          ? (isRtl
-              ? 'لتسجيل دخول Google على الآيفون/الويب: أدخل Google Web Client ID أو استورد جلسة من زر الآيفون أدناه.'
-              : 'For Google Sign-In on iPhone Safari/Web: configure a Google Web Client ID or import a session below.')
-          : (webErr?.message || (isRtl ? 'لم تكتمل المصادقة عبر المتصفح' : 'Web sign-in did not complete'))
+        isGoogleWebReq
+          ? mt(
+              isRtl,
+              'لتسجيل دخول Google على الآيفون والويب: أضف Google Web Client ID أو استورد جلسة من إعدادات الربط أدناه.',
+              'Google Sign-In on iPhone Safari/Web needs a Web Client ID or Session Import below.'
+            )
+          : (webErr?.message || mt(isRtl, 'لم تكتمل المصادقة عبر المتصفح', 'Web sign-in did not complete'))
       );
     }
   };
 
-  // Subtitle text depending on current state
-  const getSubtitle = () => {
-    if (activeLoggingProvider === 'google') {
-      return isRtl ? 'جاري فتح تسجيل الدخول بحساب Google...' : 'Opening Google Sign-In…';
+  const handleGuestOrLocal = () => {
+    triggerHaptic(18);
+    if (typeof onContinueGuest === 'function') {
+      onContinueGuest();
+      return;
     }
-    if (activeLoggingProvider === 'onedrive') {
-      return isRtl ? 'جاري فتح تسجيل الدخول بحساب Microsoft...' : 'Opening Microsoft Sign-In…';
+    if (typeof onClose === 'function') {
+      onClose();
+      return;
     }
-    if (activeLoggingProvider === 'dropbox') {
-      return isRtl ? 'جاري فتح تسجيل الدخول بحساب Dropbox...' : 'Opening Dropbox Sign-In…';
-    }
-    return isRtl ? 'سجّل الدخول إلى حسابك السحابي' : 'Sign in to your cloud account';
+    setShowSetupSheet(true);
   };
 
+  const handleSaveCustomOAuth = () => {
+    triggerHaptic(20);
+    setSetupError('');
+    mobileEngine.saveCustomOAuthConfig('google', {
+      clientId: customGoogleId,
+      clientSecret: customGoogleSecret,
+    });
+    mobileEngine.saveCustomOAuthConfig('dropbox', {
+      clientId: customDropboxKey,
+    });
+    if (notifyToast) {
+      notifyToast(mt(isRtl, '✓ تم حفظ مفاتيح OAuth على هذا الجهاز', '✓ OAuth keys saved locally'), 'success');
+    }
+  };
+
+  const handleImportSession = async () => {
+    if (isImportingSession) return;
+    triggerHaptic(22);
+    setSetupError('');
+    setIsImportingSession(true);
+    try {
+      const acc = await mobileEngine.importSessionToken(sessionTokenInput);
+      setSessionTokenInput('');
+      setShowSetupSheet(false);
+      if (notifyToast) {
+        notifyToast(mt(isRtl, `✓ تم استيراد وربط ${acc.email}`, `✓ Imported & connected ${acc.email}`), 'success');
+      }
+      if (onLoginSuccess) onLoginSuccess(acc);
+    } catch (err) {
+      setSetupError(err?.message || mt(isRtl, 'تعذر استيراد رمز الجلسة', 'Failed to import session token'));
+    } finally {
+      setIsImportingSession(false);
+    }
+  };
+
+  const handleCloseUpdateSheet = useCallback(() => {
+    if (isUpdating) {
+      mobileEngine.cancelUpdateInstallation?.();
+    }
+    setShowUpdateModal(false);
+    setIsUpdating(false);
+    setUpdateError('');
+  }, [isUpdating]);
+
+  const handleStartUpdate = () => {
+    if (!availableUpdate || isUpdating) return;
+    triggerHaptic(25);
+    setIsUpdating(true);
+    setUpdateError('');
+    setUpdateProgress(10);
+    setUpdateStatus(mt(isRtl, 'بدء التنزيل المباشر...', 'Starting download…'));
+
+    mobileEngine.triggerUpdateInstallation(
+      availableUpdate,
+      (prog) => {
+        const pct = typeof prog === 'number'
+          ? Math.round(prog)
+          : (prog?.percent != null ? Math.round(prog.percent) : 15);
+        setUpdateProgress(pct);
+        const mbText = prog?.mbRead != null && prog?.mbTotal != null && prog.mbTotal > 0
+          ? ` (${prog.mbRead} / ${prog.mbTotal} MB)`
+          : '';
+        setUpdateStatus(mt(isRtl, `جاري التنزيل: ${pct}%${mbText}`, `Downloading: ${pct}%${mbText}`));
+      },
+      () => {
+        setIsUpdating(false);
+        setUpdateProgress(100);
+        setUpdateStatus(mt(isRtl, '✓ اكتمل التنزيل! جاري فتح المثبّت...', '✓ Downloaded! Opening installer…'));
+      },
+      (err) => {
+        setIsUpdating(false);
+        setUpdateProgress(null);
+        setUpdateError(
+          err?.message || mt(isRtl, 'تعذر التنزيل التلقائي. يمكنك الفتح عبر المتصفح.', 'Automatic download failed. You can open it in your browser.')
+        );
+      }
+    );
+  };
+
+  const activeProviderMeta = PROVIDERS.find((p) => p.id === activeLoggingProvider);
+  const subtitle = activeProviderMeta
+    ? mt(isRtl, `جاري المصادقة مع ${activeProviderMeta.fullLabel}...`, `Signing in with ${activeProviderMeta.fullLabel}…`)
+    : mt(
+        isRtl,
+        `اربط سحابتك للنسخ الاحتياطي داخل مجلد ${AURASYNC_MOBILE_FOLDER}`,
+        `Connect your cloud to back up media into ${AURASYNC_MOBILE_FOLDER}`
+      );
+
   return (
-    <MobileCloudBackdrop isDark={isDark}>
+    <MobileCloudBackdrop isDark={isDark} theme={theme} liteMode={liteMode}>
       <div
+        dir={isRtl ? 'rtl' : 'ltr'}
         style={{
           width: '100%',
-          minHeight: '100vh',
           display: 'flex',
           flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '20px 16px',
-          boxSizing: 'border-box',
-          position: 'relative',
+          alignItems: 'stretch',
+          gap: 12,
         }}
       >
-        {/* Subtle Top Update Badge if update available */}
-        {availableUpdate?.hasUpdate && (
-          <div style={{ position: 'absolute', top: 18, zIndex: 10 }}>
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic(25);
-                setShowUpdateModal(true);
-              }}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '6px 16px',
-                borderRadius: 999,
-                background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                border: '1.5px solid rgba(255,255,255,0.4)',
-                color: '#ffffff',
-                fontSize: 11,
-                fontWeight: 900,
-                cursor: 'pointer',
-                boxShadow: '0 0 16px rgba(16, 185, 129, 0.7)',
-              }}
-            >
-              <span>✨</span>
-              <span>{isRtl ? `تحديث متوفر v${availableUpdate.latestVersion}` : `Update Available v${availableUpdate.latestVersion}`}</span>
-            </button>
-          </div>
-        )}
-
-        {/* ─── Crisp Lightweight Glass Card (GPU-friendly for low-end devices) ─── */}
-        <div
-          style={{
-            width: '100%',
-            maxWidth: 360,
-            borderRadius: 36,
-            background: 'linear-gradient(145deg, rgba(22, 65, 130, 0.94) 0%, rgba(15, 42, 92, 0.96) 55%, rgba(12, 32, 74, 0.98) 100%)',
-            border: '1.5px solid rgba(147, 197, 253, 0.42)',
-            boxShadow: '0 18px 42px rgba(0, 0, 0, 0.45), inset 0 1px 1px rgba(255, 255, 255, 0.28)',
-            padding: '36px 26px 28px',
-            boxSizing: 'border-box',
-            textAlign: 'center',
-            position: 'relative',
-          }}
-        >
-          {/* Title */}
-          <h1
-            style={{
-              fontSize: 27,
-              fontWeight: 800,
-              color: '#ffffff',
-              margin: '0 0 8px 0',
-              letterSpacing: '-0.3px',
-              textShadow: '0 2px 12px rgba(0, 0, 0, 0.35)',
-              fontFamily: 'system-ui, -apple-system, sans-serif',
-            }}
-          >
-            AuraSync Mobile
-          </h1>
-
-          {/* Subtitle */}
-          <p
-            style={{
-              fontSize: 14.5,
-              fontWeight: 500,
-              color: activeLoggingProvider ? '#67e8f9' : 'rgba(219, 239, 255, 0.9)',
-              margin: '0 0 34px 0',
-              textShadow: '0 1px 6px rgba(0, 0, 0, 0.25)',
-              transition: 'color 0.2s ease',
-              minHeight: 22,
-            }}
-          >
-            {getSubtitle()}
-          </p>
-
-          {/* ─── 3 Provider Squircle Tiles in Exact Order (MEGA | Microsoft | Google) ─── */}
+        {/* Top Flow Bar: Update Badge + Optional Close Button (never overlaps notch) */}
+        {(availableUpdate?.hasUpdate || onClose) && (
           <div
             style={{
               display: 'flex',
-              flexDirection: 'row',
-              justifyContent: 'center',
               alignItems: 'center',
-              gap: 15,
-              marginBottom: 34,
-              direction: 'ltr', // Ensures Left: MEGA, Center: Microsoft, Right: Google
+              justifyContent: 'space-between',
+              gap: 10,
+              minHeight: 44,
             }}
           >
-            {/* Tile 1: Dropbox (Left) */}
-            <button
-              type="button"
-              disabled={Boolean(activeLoggingProvider)}
-              onClick={() => handleDirectLogin('dropbox')}
-              title="Dropbox"
-              style={{
-                width: 78,
-                height: 78,
-                borderRadius: 22,
-                background: activeLoggingProvider === 'dropbox'
-                  ? 'linear-gradient(135deg, rgba(0, 97, 255, 0.45) 0%, rgba(255, 255, 255, 0.3) 100%)'
-                  : 'linear-gradient(135deg, rgba(255, 255, 255, 0.28) 0%, rgba(186, 230, 253, 0.16) 100%)',
-                border: activeLoggingProvider === 'dropbox'
-                  ? '2px solid #0061ff'
-                  : '1.5px solid rgba(255, 255, 255, 0.55)',
-                boxShadow: activeLoggingProvider === 'dropbox'
-                  ? '0 0 16px rgba(0, 97, 255, 0.55)'
-                  : '0 6px 14px rgba(0, 0, 0, 0.2)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: activeLoggingProvider ? 'wait' : 'pointer',
-                outline: 'none',
-                transition: 'all 0.2s ease',
-                position: 'relative',
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.transform = 'scale(1.05)')}
-              onMouseLeave={(e) => (e.currentTarget.style.transform = 'scale(1)')}
-            >
-              <DropboxIcon size={32} />
-            </button>
-
-            {/* Tile 2: Microsoft (Center) */}
-            <button
-              type="button"
-              disabled={Boolean(activeLoggingProvider)}
-              onClick={() => handleDirectLogin('onedrive')}
-              title="Microsoft OneDrive"
-              style={{
-                width: 78,
-                height: 78,
-                borderRadius: 22,
-                background: activeLoggingProvider === 'onedrive'
-                  ? 'linear-gradient(135deg, rgba(0, 164, 239, 0.45) 0%, rgba(255, 255, 255, 0.3) 100%)'
-                  : 'linear-gradient(135deg, rgba(255, 255, 255, 0.28) 0%, rgba(186, 230, 253, 0.16) 100%)',
-                border: activeLoggingProvider === 'onedrive'
-                  ? '2px solid #00a4ef'
-                  : '1.5px solid rgba(255, 255, 255, 0.55)',
-                boxShadow: activeLoggingProvider === 'onedrive'
-                  ? '0 0 16px rgba(0, 164, 239, 0.55)'
-                  : '0 6px 14px rgba(0, 0, 0, 0.2)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: activeLoggingProvider ? 'wait' : 'pointer',
-                outline: 'none',
-                transition: 'all 0.2s ease',
-                position: 'relative',
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.transform = 'scale(1.05)')}
-              onMouseLeave={(e) => (e.currentTarget.style.transform = 'scale(1)')}
-            >
-              <MicrosoftIcon size={30} />
-            </button>
-
-            {/* Tile 3: Google (Right) */}
-            <button
-              type="button"
-              disabled={Boolean(activeLoggingProvider)}
-              onClick={() => handleDirectLogin('google')}
-              title="Google Drive"
-              style={{
-                width: 78,
-                height: 78,
-                borderRadius: 22,
-                background: activeLoggingProvider === 'google'
-                  ? 'linear-gradient(135deg, rgba(66, 133, 244, 0.45) 0%, rgba(255, 255, 255, 0.3) 100%)'
-                  : 'linear-gradient(135deg, rgba(255, 255, 255, 0.28) 0%, rgba(186, 230, 253, 0.16) 100%)',
-                border: activeLoggingProvider === 'google'
-                  ? '2px solid #4285f4'
-                  : '1.5px solid rgba(255, 255, 255, 0.55)',
-                boxShadow: activeLoggingProvider === 'google'
-                  ? '0 0 16px rgba(66, 133, 244, 0.55)'
-                  : '0 6px 14px rgba(0, 0, 0, 0.2)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: activeLoggingProvider ? 'wait' : 'pointer',
-                outline: 'none',
-                transition: 'all 0.2s ease',
-                position: 'relative',
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.transform = 'scale(1.05)')}
-              onMouseLeave={(e) => (e.currentTarget.style.transform = 'scale(1)')}
-            >
-              <GoogleIcon size={33} />
-            </button>
-          </div>
-
-          {/* ─── Honest OAuth Error & Retry Notice ─── */}
-          {failedProvider && (
-            <div
-              style={{
-                marginBottom: 16,
-                padding: '10px 14px',
-                borderRadius: 16,
-                background: 'rgba(239, 68, 68, 0.15)',
-                border: '1px solid rgba(239, 68, 68, 0.35)',
-                textAlign: 'center',
-              }}
-            >
-              <div style={{ fontSize: 12, color: '#fca5a5', marginBottom: 8 }}>
-                {errorMsg || (isRtl ? 'لم تكتمل المصادقة عبر المتصفح' : 'Browser sign-in did not complete')}
-              </div>
-              <button
-                type="button"
-                onClick={() => handleDirectLogin(failedProvider)}
-                style={{
-                  padding: '6px 14px',
-                  borderRadius: 999,
-                  background: 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)',
-                  border: '1px solid rgba(255, 255, 255, 0.3)',
-                  color: '#ffffff',
-                  fontSize: 12,
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                }}
-              >
-                {isRtl ? 'إعادة المحاولة' : 'Try Again'}
-              </button>
-            </div>
-          )}
-
-          {/* ─── Dashed Rounded Pill: استخدام محلي 🔒 ─── */}
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic(20);
-              if (onShowToast) {
-                onShowToast(
-                  isRtl ? '🔒 الاستخدام المحلي مقفل حالياً وسيتم دراسة تفعيله قريباً' : '🔒 Local storage is currently locked and coming soon',
-                  'info'
-                );
-              }
-            }}
-            style={{
-              width: '100%',
-              padding: '13px 16px',
-              borderRadius: 20,
-              border: '1.5px dashed rgba(255, 255, 255, 0.35)',
-              background: 'rgba(255, 255, 255, 0.05)',
-              color: 'rgba(224, 242, 254, 0.88)',
-              fontSize: 14.5,
-              fontWeight: 600,
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 8,
-              outline: 'none',
-              transition: 'background 0.2s',
-            }}
-          >
-            <span>{isRtl ? 'استخدام محلي' : 'Local Storage'}</span>
-            <span style={{ fontSize: 16 }}>🔒</span>
-          </button>
-
-          {/* Word: قريباً + iPhone/Web Quick Setup Info */}
-          <div
-            style={{
-              textAlign: 'center',
-              marginTop: 10,
-              fontSize: 12,
-              fontWeight: 600,
-              color: 'rgba(186, 230, 253, 0.78)',
-              lineHeight: 1.6,
-            }}
-          >
-            <div>{isRtl ? 'قريباً' : 'Coming Soon'}</div>
-            <div style={{ marginTop: 8, fontSize: 11, color: '#bae6fd' }}>
-              {isRtl
-                ? '🍎 يعمل مجاناً على الآيفون عبر Safari ← مشاركة ← إضافة للشاشة الرئيسية'
-                : '🍎 Free on iPhone: open in Safari → Share → Add to Home Screen'}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ─── In-App Auto-Update Modal with Live Progress Bar ─── */}
-      {showUpdateModal && availableUpdate && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 120,
-            background: 'rgba(2, 6, 23, 0.92)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 20,
-            boxSizing: 'border-box',
-          }}
-        >
-          <div
-            style={{
-              width: '100%',
-              maxWidth: 360,
-              borderRadius: 28,
-              background: 'linear-gradient(145deg, rgba(15, 23, 42, 0.95) 0%, rgba(30, 58, 138, 0.4) 100%)',
-              border: '1.5px solid rgba(59, 130, 246, 0.4)',
-              boxShadow: '0 25px 60px rgba(0, 0, 0, 0.65)',
-              padding: '28px 24px',
-              textAlign: 'center',
-            }}
-          >
-            <div style={{ fontSize: 36, marginBottom: 10 }}>✨</div>
-            <h3 style={{ fontSize: 19, fontWeight: 900, color: '#ffffff', margin: '0 0 6px 0' }}>
-              {isRtl ? `تحديث جديد متوفر: v${availableUpdate.latestVersion}` : `New Update: v${availableUpdate.latestVersion}`}
-            </h3>
-            <p style={{ fontSize: 13, color: '#94a3b8', margin: '0 0 20px 0', lineHeight: 1.5 }}>
-              {isRtl
-                ? 'يتضمن التحديث تحسينات في سرعة النقل المشفر وتحديثات أمنية جديدة.'
-                : 'Includes encrypted transfer enhancements and security upgrades.'}
-            </p>
-
-            {/* Live Progress Bar when downloading */}
-            {isUpdating ? (
-              <div style={{ marginBottom: 20 }}>
-                <div
-                  style={{
-                    width: '100%',
-                    height: 8,
-                    borderRadius: 999,
-                    background: 'rgba(255, 255, 255, 0.1)',
-                    overflow: 'hidden',
-                    marginBottom: 8,
-                  }}
-                >
-                  <div
-                    style={{
-                      height: '100%',
-                      width: `${updateProgress != null ? updateProgress : 15}%`,
-                      background: 'linear-gradient(90deg, #10b981 0%, #3b82f6 100%)',
-                      borderRadius: 999,
-                      transition: 'width 0.25s ease',
-                    }}
-                  />
-                </div>
-                <div style={{ fontSize: 12, fontWeight: 700, color: '#38bdf8' }}>
-                  {updateStatus || (updateProgress != null ? `${updateProgress}%` : (isRtl ? 'جاري الاتصال...' : 'Connecting…'))}
-                </div>
-              </div>
-            ) : (
-              <div style={{ display: 'flex', gap: 10 }}>
+            <div style={{ minWidth: 0 }}>
+              {availableUpdate?.hasUpdate && (
                 <button
                   type="button"
-                  onClick={() => setShowUpdateModal(false)}
+                  onClick={() => {
+                    triggerHaptic(20);
+                    setUpdateError('');
+                    setShowUpdateModal(true);
+                  }}
+                  className="m-press m-touch-target"
                   style={{
-                    flex: 1,
-                    padding: '12px 14px',
-                    borderRadius: 14,
-                    background: 'rgba(255, 255, 255, 0.08)',
-                    border: '1px solid rgba(255, 255, 255, 0.15)',
-                    color: '#94a3b8',
-                    fontSize: 13,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    minHeight: 44,
+                    padding: '6px 14px',
+                    borderRadius: 999,
+                    background: 'var(--m-success-soft)',
+                    border: '1px solid var(--m-success-border)',
+                    color: 'var(--m-success)',
+                    fontSize: 12,
                     fontWeight: 700,
                     cursor: 'pointer',
                   }}
                 >
-                  {isRtl ? 'لاحقاً' : 'Later'}
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: '50%',
+                      background: 'var(--m-success)',
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span className="m-tabular">
+                    {mt(isRtl, `تحديث متوفر v${availableUpdate.latestVersion}`, `Update v${availableUpdate.latestVersion}`)}
+                  </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic(30);
-                    setIsUpdating(true);
-                    setUpdateProgress(10);
-                    setUpdateStatus(isRtl ? 'بدء التنزيل المباشر...' : 'Starting download…');
+              )}
+            </div>
 
-                    mobileEngine.triggerUpdateInstallation(
-                      availableUpdate,
-                      (prog) => {
-                        const pct = typeof prog === 'number' ? Math.round(prog) : (prog?.percent != null ? Math.round(prog.percent) : 15);
-                        setUpdateProgress(pct);
-                        const mbText = (prog?.mbRead != null && prog?.mbTotal != null && prog.mbTotal > 0)
-                          ? ` (${prog.mbRead} / ${prog.mbTotal} MB)`
-                          : '';
-                        setUpdateStatus(isRtl ? `جاري التنزيل: ${pct}%${mbText}` : `Downloading: ${pct}%${mbText}`);
-                      },
-                      () => {
-                        setUpdateProgress(100);
-                        setUpdateStatus(isRtl ? '✓ اكتمل التنزيل! جاري فتح التثبيت...' : '✓ Downloaded! Opening installer…');
-                      },
-                      () => {
-                        setUpdateStatus(isRtl ? 'فشل التنزيل، جاري التحويل للمتصفح...' : 'Opening browser download…');
-                      }
-                    );
-                  }}
-                  style={{
-                    flex: 1.6,
-                    padding: '12px 14px',
-                    borderRadius: 14,
-                    background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                    border: 'none',
-                    color: '#ffffff',
-                    fontSize: 13,
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    boxShadow: '0 4px 16px rgba(16, 185, 129, 0.4)',
-                  }}
-                >
-                  {isRtl ? 'تحديث الآن ⚡' : 'Update Now ⚡'}
-                </button>
-              </div>
+            {onClose && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(12);
+                  onClose();
+                }}
+                aria-label={mt(isRtl, 'إغلاق تسجيل الدخول', 'Close sign-in')}
+                className="m-press m-touch-target"
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: 14,
+                  background: 'var(--m-bg-surface)',
+                  border: '1px solid var(--m-border-subtle)',
+                  color: 'var(--m-text-secondary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  marginInlineStart: 'auto',
+                  flexShrink: 0,
+                }}
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
             )}
           </div>
+        )}
+
+        {/* Main Soft-Luxury Auth Card */}
+        <MobileCard hero padding="26px 18px 22px">
+          <div style={{ textAlign: 'center', marginBottom: 22 }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginBottom: 10 }}>
+              <MobileStatusPill tone="accent">
+                <span className="m-tabular" dir="ltr">v{version}</span>
+              </MobileStatusPill>
+            </div>
+
+            <h1
+              style={{
+                margin: '0 0 6px',
+                fontSize: 24,
+                fontWeight: 800,
+                lineHeight: 1.2,
+                letterSpacing: '-0.02em',
+                color: 'var(--m-text-primary)',
+              }}
+            >
+              AuraSync Mobile
+            </h1>
+
+            <p
+              style={{
+                margin: 0,
+                fontSize: 13,
+                fontWeight: 500,
+                lineHeight: 1.55,
+                color: activeLoggingProvider ? 'var(--m-accent)' : 'var(--m-text-secondary)',
+              }}
+            >
+              {subtitle}
+            </p>
+          </div>
+
+          {/* 3-Provider Responsive Grid (Safe down to 320px width) */}
+          <div
+            dir="ltr"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+              gap: 10,
+              marginBottom: 18,
+            }}
+          >
+            {PROVIDERS.map((prov) => {
+              const isBusyThis = activeLoggingProvider === prov.id;
+              const isDisabled = Boolean(activeLoggingProvider);
+              return (
+                <button
+                  key={prov.id}
+                  type="button"
+                  disabled={isDisabled}
+                  onClick={() => handleDirectLogin(prov.id)}
+                  aria-label={prov.fullLabel}
+                  className="m-press m-touch-target"
+                  style={{
+                    minHeight: 80,
+                    padding: '12px 6px',
+                    borderRadius: 'var(--m-r-card)',
+                    background: isBusyThis ? 'var(--m-accent-soft)' : 'var(--m-bg-surface-2)',
+                    border: isBusyThis
+                      ? '1.5px solid var(--m-accent)'
+                      : '1px solid var(--m-border-subtle)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                    cursor: isDisabled ? (isBusyThis ? 'wait' : 'not-allowed') : 'pointer',
+                    opacity: isDisabled && !isBusyThis ? 0.52 : 1,
+                    boxSizing: 'border-box',
+                    minWidth: 0,
+                  }}
+                >
+                  {isBusyThis ? (
+                    <svg
+                      viewBox="0 0 24 24"
+                      width="26"
+                      height="26"
+                      fill="none"
+                      stroke="var(--m-accent)"
+                      strokeWidth="2.4"
+                      className="m-spin"
+                      aria-hidden="true"
+                    >
+                      <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                    </svg>
+                  ) : (
+                    <MobileCloudIcon provider={prov.icon} size={28} />
+                  )}
+                  <span
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      color: isBusyThis ? 'var(--m-accent)' : 'var(--m-text-primary)',
+                      lineHeight: 1.2,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      maxWidth: '100%',
+                    }}
+                  >
+                    {prov.shortLabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Active OAuth Waiting & Cancel Strip (prevents stuck disabled state) */}
+          {activeLoggingProvider && (
+            <div
+              role="status"
+              style={{
+                marginBottom: 16,
+                padding: '12px 14px',
+                borderRadius: 'var(--m-r-control)',
+                background: 'var(--m-accent-soft)',
+                border: '1px solid var(--m-accent-border)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+                textAlign: 'start',
+              }}
+            >
+              <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--m-text-primary)', lineHeight: 1.5 }}>
+                {mt(
+                  isRtl,
+                  'أكمل تسجيل الدخول في نافذة المتصفح ثم عد إلى التطبيق.',
+                  'Finish signing in within the browser, then return to AuraSync.'
+                )}
+              </div>
+              <MobileButton variant="secondary" fullWidth onClick={handleCancelLogin}>
+                {mt(isRtl, 'إلغاء وتسجيل الدخول لاحقاً', 'Cancel Sign-In')}
+              </MobileButton>
+            </div>
+          )}
+
+          {/* Honest OAuth Error & Retry Notice */}
+          {failedProvider && !activeLoggingProvider && (
+            <div
+              role="alert"
+              style={{
+                marginBottom: 16,
+                padding: '12px 14px',
+                borderRadius: 'var(--m-r-control)',
+                background: 'var(--m-danger-soft)',
+                border: '1px solid var(--m-danger-border)',
+                textAlign: 'start',
+              }}
+            >
+              <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--m-danger)', lineHeight: 1.5, marginBottom: 10 }}>
+                {errorMsg || mt(isRtl, 'لم تكتمل المصادقة عبر المتصفح', 'Browser sign-in did not complete')}
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                <MobileButton
+                  variant="primary"
+                  onClick={() => handleDirectLogin(failedProvider)}
+                  style={{ flex: '1 1 120px' }}
+                >
+                  {mt(isRtl, 'إعادة المحاولة', 'Try Again')}
+                </MobileButton>
+                {needsWebSetupHelp && (
+                  <MobileButton
+                    variant="secondary"
+                    onClick={() => {
+                      triggerHaptic(15);
+                      setSetupError('');
+                      setShowSetupSheet(true);
+                    }}
+                    style={{ flex: '1 1 140px' }}
+                  >
+                    {mt(isRtl, 'إعداد الويب / استيراد جلسة', 'Web Setup / Import')}
+                  </MobileButton>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Guest / Local-Only CTA (clean & functional, no dead "coming soon" trap) */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <MobileButton
+              variant="secondary"
+              fullWidth
+              onClick={handleGuestOrLocal}
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="3" />
+                <path d="M8 12h8" />
+              </svg>
+              <span>
+                {mt(isRtl, 'المتابعة في الوضع المحلي / كضيف', 'Continue in Local / Guest Mode')}
+              </span>
+            </MobileButton>
+
+            <MobileButton
+              variant="ghost"
+              fullWidth
+              onClick={() => {
+                triggerHaptic(15);
+                setSetupError('');
+                setShowSetupSheet(true);
+              }}
+              style={{
+                border: '1px solid var(--m-border-subtle)',
+                color: 'var(--m-accent)',
+                background: 'var(--m-accent-soft)',
+              }}
+            >
+              <span>
+                {mt(isRtl, 'إعداد الآيفون والويب أو استيراد جلسة', 'iPhone / Web Setup & Session Import')}
+              </span>
+            </MobileButton>
+          </div>
+
+          <p
+            style={{
+              margin: '12px 0 0',
+              fontSize: 11.5,
+              fontWeight: 500,
+              lineHeight: 1.55,
+              color: 'var(--m-text-muted)',
+              textAlign: 'center',
+            }}
+          >
+            {mt(
+              isRtl,
+              'يمكنك استعراض التطبيق وإدارة الإعدادات أو ربط سحابتك في أي وقت.',
+              'Explore the app locally, configure OAuth keys, or link a cloud account anytime.'
+            )}
+          </p>
+        </MobileCard>
+      </div>
+
+      {/* ─── Web / iPhone Safari Setup & Session Import Sheet ─── */}
+      <MobileBottomSheet
+        open={showSetupSheet}
+        onClose={() => setShowSetupSheet(false)}
+        title={mt(isRtl, 'إعداد الآيفون / الويب واستيراد الجلسة', 'iPhone / Web Setup & Session Import')}
+        subtitle={mt(isRtl, 'اربط حسابك على Safari PWA أو أدخل مفاتيح OAuth مباشرة', 'Use Safari PWA on iPhone or configure custom OAuth / session tokens')}
+        closeLabel={mt(isRtl, 'إغلاق', 'Close')}
+        footer={
+          (onContinueGuest || onClose) ? (
+            <MobileButton
+              variant="secondary"
+              fullWidth
+              onClick={() => {
+                setShowSetupSheet(false);
+                handleGuestOrLocal();
+              }}
+            >
+              {mt(isRtl, 'الدخول للتطبيق وفتح الإعدادات', 'Continue to App & Settings')}
+            </MobileButton>
+          ) : null
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, textAlign: 'start' }}>
+          {/* iPhone PWA Install Guide */}
+          <div
+            className="m-card"
+            style={{
+              padding: '12px 14px',
+              background: 'var(--m-bg-surface-2)',
+            }}
+          >
+            <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--m-text-primary)', marginBottom: 6 }}>
+              {mt(isRtl, 'تشغيل التطبيق مجاناً على الآيفون (Safari PWA)', 'Free iPhone Install (Safari PWA)')}
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--m-text-secondary)', lineHeight: 1.6, marginBottom: 8 }}>
+              {mt(
+                isRtl,
+                'افتح الرابط أدناه في Safari ثم اضغط مشاركة ← إضافة إلى الشاشة الرئيسية.',
+                'Open the URL below in iPhone Safari, then tap Share → Add to Home Screen.'
+              )}
+            </div>
+            <div
+              dir="ltr"
+              style={{
+                padding: '8px 10px',
+                borderRadius: 10,
+                background: 'var(--m-bg-surface)',
+                border: '1px solid var(--m-border-subtle)',
+                fontSize: 11.5,
+                fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+                color: 'var(--m-accent)',
+                wordBreak: 'break-all',
+                marginBottom: 8,
+              }}
+            >
+              {runtimeInfo.pwaUrl}
+            </div>
+            <MobileButton
+              variant="secondary"
+              fullWidth
+              onClick={async () => {
+                triggerHaptic(15);
+                try { await navigator.clipboard?.writeText(runtimeInfo.pwaUrl); } catch (_) {}
+                if (notifyToast) {
+                  notifyToast(mt(isRtl, '✓ تم نسخ رابط Safari PWA', '✓ Safari PWA URL copied'), 'success');
+                }
+              }}
+            >
+              {mt(isRtl, 'نسخ رابط الآيفون / الويب', 'Copy iPhone / Web URL')}
+            </MobileButton>
+          </div>
+
+          {/* Custom OAuth Keys */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--m-text-primary)' }}>
+              {mt(isRtl, 'مفاتيح OAuth للويب (اختياري)', 'Custom Web OAuth Keys (Optional)')}
+            </div>
+            <label style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--m-text-muted)' }}>
+              Google Web Client ID
+            </label>
+            <input
+              type="text"
+              dir="ltr"
+              className="m-input"
+              value={customGoogleId}
+              onChange={(e) => setCustomGoogleId(e.target.value)}
+              placeholder="....apps.googleusercontent.com"
+            />
+            <label style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--m-text-muted)' }}>
+              {mt(isRtl, 'Google Client Secret (إن وُجد)', 'Google Client Secret (optional)')}
+            </label>
+            <input
+              type="password"
+              dir="ltr"
+              className="m-input"
+              value={customGoogleSecret}
+              onChange={(e) => setCustomGoogleSecret(e.target.value)}
+              placeholder="GOCSPX-..."
+            />
+            <label style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--m-text-muted)' }}>
+              Dropbox App Key
+            </label>
+            <input
+              type="text"
+              dir="ltr"
+              className="m-input"
+              value={customDropboxKey}
+              onChange={(e) => setCustomDropboxKey(e.target.value)}
+              placeholder="App Key"
+            />
+            <MobileButton variant="secondary" fullWidth onClick={handleSaveCustomOAuth}>
+              {mt(isRtl, 'حفظ مفاتيح OAuth', 'Save OAuth Keys')}
+            </MobileButton>
+          </div>
+
+          {/* Direct Session Import */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--m-text-primary)' }}>
+              {mt(isRtl, 'استيراد جلسة سحابية جاهزة', 'Import Cloud Session Token / JSON')}
+            </div>
+            <textarea
+              rows={3}
+              dir="ltr"
+              className="m-input"
+              value={sessionTokenInput}
+              onChange={(e) => setSessionTokenInput(e.target.value)}
+              placeholder='{"provider":"google","accessToken":"ya29..."}'
+              style={{
+                minHeight: 78,
+                fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+                fontSize: 12,
+                resize: 'vertical',
+              }}
+            />
+            {setupError && (
+              <div
+                role="alert"
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: 10,
+                  background: 'var(--m-danger-soft)',
+                  border: '1px solid var(--m-danger-border)',
+                  color: 'var(--m-danger)',
+                  fontSize: 12,
+                  fontWeight: 600,
+                }}
+              >
+                {setupError}
+              </div>
+            )}
+            <MobileButton
+              variant="primary"
+              fullWidth
+              loading={isImportingSession}
+              disabled={!sessionTokenInput.trim()}
+              onClick={handleImportSession}
+            >
+              {mt(isRtl, 'استيراد وربط الآن', 'Import & Connect')}
+            </MobileButton>
+          </div>
         </div>
-      )}
+      </MobileBottomSheet>
+
+      {/* ─── In-App Auto-Update Bottom Sheet ─── */}
+      <MobileBottomSheet
+        open={showUpdateModal && Boolean(availableUpdate)}
+        onClose={handleCloseUpdateSheet}
+        title={
+          availableUpdate
+            ? mt(isRtl, `تحديث متوفر v${availableUpdate.latestVersion}`, `Update Available v${availableUpdate.latestVersion}`)
+            : ''
+        }
+        subtitle={mt(isRtl, 'تحسينات الأمان وسرعة النقل المشفّر', 'Security upgrades and encrypted transfer improvements')}
+        closeLabel={mt(isRtl, 'إغلاق', 'Close')}
+        footer={
+          isUpdating ? (
+            <MobileButton variant="danger" fullWidth onClick={handleCloseUpdateSheet}>
+              {mt(isRtl, 'إلغاء التنزيل', 'Cancel Download')}
+            </MobileButton>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.5fr', gap: 10 }}>
+              <MobileButton variant="secondary" onClick={handleCloseUpdateSheet}>
+                {mt(isRtl, 'لاحقاً', 'Later')}
+              </MobileButton>
+              <MobileButton variant="primary" onClick={handleStartUpdate}>
+                {updateError
+                  ? mt(isRtl, 'إعادة المحاولة', 'Try Again')
+                  : mt(isRtl, 'تحديث الآن', 'Update Now')}
+              </MobileButton>
+            </div>
+          )
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, textAlign: 'start' }}>
+          {availableUpdate?.releaseNotes && (
+            <div
+              className="m-card"
+              style={{
+                padding: '12px 14px',
+                background: 'var(--m-bg-surface-2)',
+                fontSize: 12.5,
+                lineHeight: 1.6,
+                color: 'var(--m-text-secondary)',
+                whiteSpace: 'pre-wrap',
+              }}
+            >
+              {availableUpdate.releaseNotes}
+            </div>
+          )}
+
+          {(isUpdating || updateProgress != null || updateStatus) && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <MobileProgressBar
+                value={updateProgress != null ? updateProgress : 15}
+                tone={updateProgress === 100 ? 'success' : 'accent'}
+                height={7}
+              />
+              {updateStatus && (
+                <div
+                  className="m-tabular"
+                  style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--m-accent)', textAlign: 'center' }}
+                >
+                  {updateStatus}
+                </div>
+              )}
+            </div>
+          )}
+
+          {updateError && (
+            <div
+              role="alert"
+              style={{
+                padding: '10px 12px',
+                borderRadius: 12,
+                background: 'var(--m-danger-soft)',
+                border: '1px solid var(--m-danger-border)',
+                color: 'var(--m-danger)',
+                fontSize: 12.5,
+                fontWeight: 600,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <span>{updateError}</span>
+              {availableUpdate?.apkUrl && (
+                <MobileButton
+                  variant="secondary"
+                  fullWidth
+                  onClick={() => {
+                    try {
+                      window.open(availableUpdate.apkUrl, '_blank', 'noopener,noreferrer');
+                    } catch (_) {}
+                  }}
+                >
+                  {mt(isRtl, 'تنزيل من المتصفح', 'Open Download in Browser')}
+                </MobileButton>
+              )}
+            </div>
+          )}
+        </div>
+      </MobileBottomSheet>
     </MobileCloudBackdrop>
   );
 }
