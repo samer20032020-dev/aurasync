@@ -33,6 +33,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONArray;
@@ -83,88 +84,252 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        try {
+            webView = new WebView(this);
+            setupWebView();
+            setContentView(webView);
+        } catch (Throwable webViewErr) {
+            android.util.Log.e("AuraSyncInit", "Failed to initialize WebView", webViewErr);
+            webView = null;
+            TextView fallback = new TextView(this);
+            fallback.setBackgroundColor(Color.parseColor("#080b14"));
+            fallback.setTextColor(Color.parseColor("#F3F6FC"));
+            fallback.setPadding(48, 96, 48, 48);
+            fallback.setTextSize(15f);
+            fallback.setText("AuraSync WebView is unavailable on this device (" + webViewErr.getClass().getSimpleName() + "). Please enable/update Android System WebView or Chrome.");
+            setContentView(fallback);
+            configureWindowStyle(true);
+            return;
+        }
+
         configureWindowStyle(true);
 
-        webView = new WebView(this);
-        setupWebView();
-        setContentView(webView);
+        try {
+            handleIncomingIntent(getIntent());
+        } catch (Throwable intentErr) {
+            android.util.Log.e("AuraSyncInit", "Failed handling launch intent", intentErr);
+        }
 
-        handleIncomingIntent(getIntent());
-
-        webView.loadUrl("https://aurasync.local/index.html");
+        try {
+            webView.loadUrl("https://aurasync.local/index.html");
+        } catch (Throwable loadErr) {
+            android.util.Log.e("AuraSyncInit", "Failed loading app asset URL", loadErr);
+        }
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        handleIncomingIntent(intent);
+        try {
+            handleIncomingIntent(intent);
+        } catch (Throwable ignored) {}
     }
 
     @Override
     protected void onPause() {
-        if (webView != null) {
-            webView.onPause();
-        }
+        try {
+            if (webView != null) {
+                webView.onPause();
+            }
+        } catch (Throwable ignored) {}
         super.onPause();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        if (webView != null) {
-            webView.onResume();
-            if (pageLoaded) {
-                webView.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        webView.evaluateJavascript(
-                            "if (window.onAuraSyncAppResumed) window.onAuraSyncAppResumed();" +
-                            "if (window.onAuraSyncBrowserReturned) window.onAuraSyncBrowserReturned();",
-                            null
-                        );
+        try {
+            if (webView != null) {
+                webView.onResume();
+                if (pageLoaded) {
+                    webView.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                if (webView != null) {
+                                    webView.evaluateJavascript(
+                                        "if (window.onAuraSyncAppResumed) window.onAuraSyncAppResumed();" +
+                                        "if (window.onAuraSyncBrowserReturned) window.onAuraSyncBrowserReturned();",
+                                        null
+                                    );
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                    });
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void configureWindowStyle(final boolean isDark) {
+        try {
+            final Window window = getWindow();
+            if (window == null) return;
+            window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+                int barColor = Color.parseColor(isDark ? "#080b14" : "#f7f8fb");
+                window.setStatusBarColor(barColor);
+                window.setNavigationBarColor(barColor);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                final View decor = window.getDecorView();
+                if (decor != null) {
+                    decor.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                Api30WindowHelper.applySystemBarAppearance(window, isDark);
+                            } catch (Throwable ignored) {}
+                        }
+                    });
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                View decor = window.getDecorView();
+                if (decor != null) {
+                    int flags = decor.getSystemUiVisibility();
+                    if (isDark) {
+                        flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                        }
+                    } else {
+                        flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                        }
                     }
-                });
+                    decor.setSystemUiVisibility(flags);
+                }
+            }
+            if (webView != null) {
+                webView.setBackgroundColor(Color.parseColor(isDark ? "#080b14" : "#f7f8fb"));
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static final class Api30WindowHelper {
+        static void applySystemBarAppearance(Window window, boolean isDark) {
+            if (window == null) return;
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(isDark ? 0 : mask, mask);
             }
         }
     }
 
-    private void configureWindowStyle(boolean isDark) {
-        Window window = getWindow();
-        if (window == null) return;
-        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-            int barColor = Color.parseColor(isDark ? "#080b14" : "#f7f8fb");
-            window.setStatusBarColor(barColor);
-            window.setNavigationBarColor(barColor);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            WindowInsetsController controller = window.getInsetsController();
-            if (controller != null) {
-                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                controller.setSystemBarsAppearance(isDark ? 0 : mask, mask);
+    private static final class Api26NotificationHelper {
+        static Notification.Builder createBuilder(MainActivity activity, NotificationManager nm, String channelId, boolean openUpdateSheet) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(
+                    channelId,
+                    "AuraSync Transfers & Updates",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                );
+                nm.createNotificationChannel(ch);
+                return new Notification.Builder(activity, channelId);
             }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            View decor = window.getDecorView();
-            if (decor != null) {
-                int flags = decor.getSystemUiVisibility();
-                if (isDark) {
-                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-                    }
-                } else {
-                    flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-                    }
-                }
-                decor.setSystemUiVisibility(flags);
+            return new Notification.Builder(activity);
+        }
+    }
+
+    private static final class Api29BiometricHelper {
+        static boolean canAuthenticate(MainActivity activity) {
+            try {
+                BiometricManager bm = activity.getSystemService(BiometricManager.class);
+                if (bm == null) return true;
+                int status = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ? bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                    : bm.canAuthenticate();
+                return status == BiometricManager.BIOMETRIC_SUCCESS;
+            } catch (Throwable ignored) {
+                return true;
             }
         }
-        if (webView != null) {
-            webView.setBackgroundColor(Color.parseColor(isDark ? "#080b14" : "#f7f8fb"));
+    }
+
+    private static final class Api28BiometricHelper {
+        static boolean authenticate(final MainActivity activity, final Runnable onFallback, final WebView webViewRef) {
+            try {
+                CancellationSignal cancellationSignal = new CancellationSignal();
+                DialogInterface.OnClickListener cancelListener = new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        try {
+                            android.os.Vibrator v = (android.os.Vibrator) activity.getSystemService(android.content.Context.VIBRATOR_SERVICE);
+                            if (v != null) v.vibrate(15);
+                        } catch (Throwable ignored) {}
+                        onFallback.run();
+                    }
+                };
+
+                Executor executor = new Executor() {
+                    @Override
+                    public void execute(Runnable command) {
+                        activity.runOnUiThread(command);
+                    }
+                };
+
+                BiometricPrompt prompt = new BiometricPrompt.Builder(activity)
+                        .setTitle("AuraSync Security")
+                        .setSubtitle("Biometric Authentication")
+                        .setDescription("Verify fingerprint or face to unlock AuraSync")
+                        .setNegativeButton("Use PIN", executor, cancelListener)
+                        .build();
+
+                prompt.authenticate(cancellationSignal, executor, new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                        super.onAuthenticationSucceeded(result);
+                        try {
+                            android.os.Vibrator v = (android.os.Vibrator) activity.getSystemService(android.content.Context.VIBRATOR_SERVICE);
+                            if (v != null) v.vibrate(35);
+                        } catch (Throwable ignored) {}
+                        if (webViewRef != null) {
+                            webViewRef.evaluateJavascript("if (window.onAuraSyncBiometricSuccess) window.onAuraSyncBiometricSuccess();", null);
+                        }
+                    }
+
+                    @Override
+                    public void onAuthenticationFailed() {
+                        super.onAuthenticationFailed();
+                        try {
+                            android.os.Vibrator v = (android.os.Vibrator) activity.getSystemService(android.content.Context.VIBRATOR_SERVICE);
+                            if (v != null) v.vibrate(100);
+                        } catch (Throwable ignored) {}
+                        if (webViewRef != null) {
+                            webViewRef.evaluateJavascript("if (window.onAuraSyncBiometricFailedAttempt) window.onAuraSyncBiometricFailedAttempt();", null);
+                        }
+                    }
+
+                    @Override
+                    public void onAuthenticationError(int errorCode, CharSequence errString) {
+                        super.onAuthenticationError(errorCode, errString);
+                        if (errorCode == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                                || errorCode == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
+                                || errorCode == BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS
+                                || errorCode == BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT
+                                || errorCode == BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE) {
+                            onFallback.run();
+                            return;
+                        }
+                        String msg = errString != null ? errString.toString() : "Biometric error";
+                        if (webViewRef != null) {
+                            webViewRef.evaluateJavascript(
+                                "if (window.onAuraSyncBiometricFailure) window.onAuraSyncBiometricFailure(" + JSONObject.quote(msg) + ");",
+                                null
+                            );
+                        }
+                    }
+                });
+                return true;
+            } catch (Throwable t) {
+                android.util.Log.e("AuraSyncBiometric", "Biometric error: " + t.getMessage());
+                return false;
+            }
         }
     }
 
@@ -782,15 +947,6 @@ public class MainActivity extends Activity {
                 NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
                 if (nm == null) return;
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    NotificationChannel ch = new NotificationChannel(
-                        NOTIFICATION_CHANNEL_ID,
-                        "AuraSync Transfers & Updates",
-                        NotificationManager.IMPORTANCE_DEFAULT
-                    );
-                    nm.createNotificationChannel(ch);
-                }
-
                 Intent launchIntent = new Intent(MainActivity.this, MainActivity.class);
                 launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                 if (openUpdateSheet) {
@@ -808,7 +964,7 @@ public class MainActivity extends Activity {
                 );
 
                 Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? new Notification.Builder(MainActivity.this, NOTIFICATION_CHANNEL_ID)
+                    ? Api26NotificationHelper.createBuilder(MainActivity.this, nm, NOTIFICATION_CHANNEL_ID, openUpdateSheet)
                     : new Notification.Builder(MainActivity.this);
 
                 builder.setSmallIcon(openUpdateSheet ? android.R.drawable.stat_sys_download_done : android.R.drawable.stat_sys_upload_done)
@@ -1087,88 +1243,21 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        try {
-                            BiometricManager bm = getSystemService(BiometricManager.class);
-                            if (bm != null) {
-                                int status = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-                                    ? bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK)
-                                    : bm.canAuthenticate();
-                                if (status != BiometricManager.BIOMETRIC_SUCCESS) {
-                                    emitBiometricFallback();
-                                    return;
-                                }
-                            }
-                        } catch (Throwable ignored) {}
+                        if (!Api29BiometricHelper.canAuthenticate(MainActivity.this)) {
+                            emitBiometricFallback();
+                            return;
+                        }
                     }
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        try {
-                            CancellationSignal cancellationSignal = new CancellationSignal();
-                            DialogInterface.OnClickListener cancelListener = new DialogInterface.OnClickListener() {
-                                @Override
-                                public void onClick(DialogInterface dialog, int which) {
-                                    vibrate(15);
-                                    emitBiometricFallback();
-                                }
-                            };
-
-                            Executor executor = new Executor() {
-                                @Override
-                                public void execute(Runnable command) {
-                                    runOnUiThread(command);
-                                }
-                            };
-
-                            BiometricPrompt prompt = new BiometricPrompt.Builder(MainActivity.this)
-                                    .setTitle("AuraSync Security")
-                                    .setSubtitle("Biometric Authentication")
-                                    .setDescription("Verify fingerprint or face to unlock AuraSync")
-                                    .setNegativeButton("Use PIN", executor, cancelListener)
-                                    .build();
-
-                            prompt.authenticate(cancellationSignal, executor, new BiometricPrompt.AuthenticationCallback() {
-                                @Override
-                                public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
-                                    super.onAuthenticationSucceeded(result);
-                                    vibrate(35);
-                                    if (webView != null) {
-                                        webView.evaluateJavascript("if (window.onAuraSyncBiometricSuccess) window.onAuraSyncBiometricSuccess();", null);
-                                    }
-                                }
-
-                                @Override
-                                public void onAuthenticationFailed() {
-                                    super.onAuthenticationFailed();
-                                    vibrate(100);
-                                    if (webView != null) {
-                                        webView.evaluateJavascript("if (window.onAuraSyncBiometricFailedAttempt) window.onAuraSyncBiometricFailedAttempt();", null);
-                                    }
-                                }
-
-                                @Override
-                                public void onAuthenticationError(int errorCode, CharSequence errString) {
-                                    super.onAuthenticationError(errorCode, errString);
-                                    vibrate(30);
-                                    if (errorCode == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
-                                            || errorCode == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
-                                            || errorCode == BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS
-                                            || errorCode == BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT
-                                            || errorCode == BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE) {
-                                        emitBiometricFallback();
-                                        return;
-                                    }
-                                    String msg = errString != null ? errString.toString() : "Biometric error";
-                                    if (webView != null) {
-                                        webView.evaluateJavascript(
-                                            "if (window.onAuraSyncBiometricFailure) window.onAuraSyncBiometricFailure(" + JSONObject.quote(msg) + ");",
-                                            null
-                                        );
-                                    }
-                                }
-                            });
+                        final Runnable fallbackTask = new Runnable() {
+                            @Override
+                            public void run() {
+                                emitBiometricFallback();
+                            }
+                        };
+                        if (Api28BiometricHelper.authenticate(MainActivity.this, fallbackTask, webView)) {
                             return;
-                        } catch (Throwable t) {
-                            android.util.Log.e("AuraSyncBiometric", "Biometric error: " + t.getMessage());
                         }
                     }
 
