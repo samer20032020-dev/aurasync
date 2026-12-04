@@ -2212,7 +2212,7 @@ class MobileEngine {
 
   // ─── In-App APK & PWA Auto-Update ────────────────────────────────────────────
 
-  async checkForMobileUpdates(currentVersion = '1.0.73', options = {}) {
+  async checkForMobileUpdates(currentVersion = '1.0.74', options = {}) {
     const shouldNotify = options.notify !== false;
     const forceNotify = Boolean(options.forceNotify);
 

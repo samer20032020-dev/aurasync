@@ -96,7 +96,7 @@ export default function App() {
       >
         <Suspense fallback={<div style={{ minHeight: '100dvh', background: 'var(--m-bg-canvas, #080B12)', color: 'var(--m-text-primary, #F3F6FC)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13 }}>AuraSync…</div>}>
           <MobileApp
-            version="1.0.73"
+            version="1.0.74"
             onSwitchToDesktop={window.electronAPI ? () => {
               setIsMobileMode(false);
               try { localStorage.setItem('aurasync_mobile_mode', 'false'); } catch (_) {}

@@ -56,17 +56,20 @@ jobs:
           fi
           ls -la "${SDK_ROOT}/platforms" "${SDK_ROOT}/build-tools"
 
-      - name: Install npm dependencies & build frontend
-        env:
-          VITE_GOOGLE_CLIENT_SECRET: ${{ secrets.AURASYNC_GOOGLE_SECRET }}
+      - name: Install npm dependencies & build public web distribution (no secrets)
         run: |
           npm ci --ignore-scripts
           npm run build
+          mkdir -p pages-out/mobile
+          cp -r dist/* pages-out/mobile/
 
-      - name: Compile & sign native Android APK
+      - name: Compile & sign native Android APK (with CI OAuth secret)
         env:
           AURASYNC_KEYSTORE_PASS: ${{ secrets.AURASYNC_KEYSTORE_PASS || 'aurasync123' }}
-        run: node scripts/build-android-apk.js
+          VITE_GOOGLE_CLIENT_SECRET: ${{ secrets.AURASYNC_GOOGLE_SECRET }}
+        run: |
+          npm run build
+          node scripts/build-android-apk.js
 
       - name: Publish Mobile APK to GitHub Releases
         env:
@@ -101,7 +104,6 @@ jobs:
         run: |
           mkdir -p pages-out/mobile
           cp -r website/* pages-out/
-          cp -r dist/* pages-out/mobile/
           cp release/AuraSync.apk pages-out/AuraSync.apk
           sed -i 's|\.\./AuraSync\.apk|./AuraSync.apk|g' pages-out/index.html
           sed -i "s|\.\./AuraSync-Setup\.exe|https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/AuraSync-Setup.exe|g" pages-out/index.html
