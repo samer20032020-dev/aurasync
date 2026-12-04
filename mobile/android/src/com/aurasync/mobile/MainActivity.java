@@ -1131,6 +1131,12 @@ public class MainActivity extends Activity {
                             public void run() {
                                 try {
                                     Intent browserIntent = new Intent(Intent.ACTION_VIEW, launchUri);
+                                    // Launch as an in-app Chrome Custom Tab when supported (zero-dep Android API)
+                                    Bundle customTabExtras = new Bundle();
+                                    customTabExtras.putBinder("android.support.customtabs.extra.SESSION", null);
+                                    browserIntent.putExtras(customTabExtras);
+                                    browserIntent.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", Color.parseColor("#080b14"));
+                                    browserIntent.putExtra("android.support.customtabs.extra.ENABLE_URLBAR_HIDING", true);
                                     startActivity(browserIntent);
                                 } catch (Exception err) {
                                     sendOAuthErrorToWeb(prov, err.getMessage());

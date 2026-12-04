@@ -93,6 +93,9 @@ const DEFAULT_OAUTH_CLIENTS = {
   onedrive: 'a7a2023e-78b4-44a6-a92f-13265d31a89b',
   dropbox: ''
 };
+const DEFAULT_GOOGLE_INSTALLED_SECRET = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_GOOGLE_CLIENT_SECRET)
+  ? String(import.meta.env.VITE_GOOGLE_CLIENT_SECRET)
+  : '';
 
 // Pure-JS synchronous SHA-256 (works everywhere without requiring HTTPS WebCrypto)
 function sha256HexSync(input) {
@@ -590,7 +593,8 @@ class MobileEngine {
   async refreshProviderToken(providerId, rec) {
     const customCfg = this.getCustomOAuthConfig(providerId);
     const clientId = rec.clientId || customCfg.clientId || DEFAULT_OAUTH_CLIENTS[providerId] || '';
-    const clientSecret = rec.clientSecret || customCfg.clientSecret || customCfg.dropboxSecret || '';
+    const defaultGoogleSecret = (providerId === 'google' && clientId === DEFAULT_OAUTH_CLIENTS.google) ? DEFAULT_GOOGLE_INSTALLED_SECRET : '';
+    const clientSecret = rec.clientSecret || customCfg.clientSecret || customCfg.dropboxSecret || defaultGoogleSecret;
 
     const body = new URLSearchParams({
       grant_type: 'refresh_token',
@@ -640,7 +644,8 @@ class MobileEngine {
 
     const customCfg = this.getCustomOAuthConfig(prov);
     const clientId = payload.clientId || customCfg.clientId || DEFAULT_OAUTH_CLIENTS[prov] || '';
-    const clientSecret = payload.clientSecret || customCfg.clientSecret || customCfg.dropboxSecret || '';
+    const defaultGoogleSecret = (prov === 'google' && clientId === DEFAULT_OAUTH_CLIENTS.google) ? DEFAULT_GOOGLE_INSTALLED_SECRET : '';
+    const clientSecret = payload.clientSecret || customCfg.clientSecret || customCfg.dropboxSecret || defaultGoogleSecret;
     const params = new URLSearchParams({
       grant_type: 'authorization_code',
       code,
@@ -2207,7 +2212,7 @@ class MobileEngine {
 
   // ─── In-App APK & PWA Auto-Update ────────────────────────────────────────────
 
-  async checkForMobileUpdates(currentVersion = '1.0.72', options = {}) {
+  async checkForMobileUpdates(currentVersion = '1.0.73', options = {}) {
     const shouldNotify = options.notify !== false;
     const forceNotify = Boolean(options.forceNotify);
 

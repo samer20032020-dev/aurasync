@@ -57,6 +57,8 @@ jobs:
           ls -la "${SDK_ROOT}/platforms" "${SDK_ROOT}/build-tools"
 
       - name: Install npm dependencies & build frontend
+        env:
+          VITE_GOOGLE_CLIENT_SECRET: ${{ secrets.AURASYNC_GOOGLE_SECRET }}
         run: |
           npm ci --ignore-scripts
           npm run build
