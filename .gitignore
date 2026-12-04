@@ -49,3 +49,5 @@ Thumbs.db
 
 # Swarm worktrees
 .swarm-worktrees/
+
+graphify-out/

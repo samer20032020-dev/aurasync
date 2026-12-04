@@ -645,6 +645,12 @@ public class MainActivity extends Activity {
 
     private void handleDeepLinkUri(Uri uri) {
         try {
+            if ("/return".equalsIgnoreCase(uri.getPath())) {
+                if (pageLoaded) {
+                    deliverPendingOAuthCallback();
+                }
+                return;
+            }
             JSONObject obj = new JSONObject();
             obj.put("source", "deeplink");
             String provider = uri.getQueryParameter("provider");
@@ -1051,12 +1057,12 @@ public class MainActivity extends Activity {
                         int preferredPort = "onedrive".equals(prov) ? 58292 : "dropbox".equals(prov) ? 58293 : 58291;
                         if ("dropbox".equals(prov)) {
                             // Dropbox requires exact redirect URI port match (58293)
-                            server = new ServerSocket(58293, 1, InetAddress.getByName("127.0.0.1"));
+                            server = new ServerSocket(58293, 8);
                         } else {
                             try {
-                                server = new ServerSocket(preferredPort, 1, InetAddress.getByName("127.0.0.1"));
+                                server = new ServerSocket(preferredPort, 8);
                             } catch (Exception bindBusy) {
-                                server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+                                server = new ServerSocket(0, 8);
                             }
                         }
                         server.setSoTimeout(180000);
@@ -1130,6 +1136,10 @@ public class MainActivity extends Activity {
 
                         while (oauthServerSocket == thisServer && !thisServer.isClosed()) {
                             Socket client = thisServer.accept();
+                            if (client.getInetAddress() == null || !client.getInetAddress().isLoopbackAddress()) {
+                                try { client.close(); } catch (Exception ignored) {}
+                                continue;
+                            }
                             boolean doneWithServer = false;
                             try {
                                 BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
@@ -1665,7 +1675,9 @@ public class MainActivity extends Activity {
     private static String buildOAuthResultHtml(boolean ok, String msg) {
         String bg = "#090a0f";
         String color = ok ? "#34d399" : "#f87171";
-        return "<!doctype html><html><body style=\"background:" + bg + ";color:#fff;font-family:sans-serif;display:grid;place-items:center;height:100vh;text-align:center\"><div><h2 style=\"color:" + color + "\">" + msg + "</h2><p style=\"color:#94a3b8\">You may close this browser tab.</p></div></body></html>";
+        String returnBtn = "<a href=\"aurasync://auth/return\" style=\"display:inline-block;margin-top:14px;padding:12px 22px;border-radius:12px;background:#3b82f6;color:#fff;text-decoration:none;font-weight:700\">Return to AuraSync</a>";
+        String autoBounce = ok ? "<script>setTimeout(function(){try{window.location.href='aurasync://auth/return';}catch(e){}},120);</script>" : "";
+        return "<!doctype html><html><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><body style=\"background:" + bg + ";color:#fff;font-family:sans-serif;display:grid;place-items:center;height:100vh;margin:0;padding:24px;text-align:center\"><div><h2 style=\"color:" + color + "\">" + msg + "</h2>" + returnBtn + "<p style=\"color:#94a3b8;font-size:13px;margin-top:12px\">You may close this browser tab.</p>" + autoBounce + "</div></body></html>";
     }
 
     private void sendOAuthErrorToWeb(final String provider, final String errorMsg) {

@@ -661,14 +661,30 @@ class MobileEngine {
       tokenEndpoint = 'https://api.dropboxapi.com/oauth2/token';
     }
 
-    const res = await fetch(tokenEndpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: params.toString()
-    });
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 15000) : null;
+    let res;
+    try {
+      res = await fetch(tokenEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
+        signal: ctrl ? ctrl.signal : undefined
+      });
+    } catch (netErr) {
+      if (netErr?.name === 'AbortError') {
+        throw new Error('OAuth token exchange timed out (15s)');
+      }
+      throw netErr;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
+      if (prov === 'google' && errText.includes('client_secret is missing')) {
+        throw new Error('Google requires a Client Secret in Settings -> Custom OAuth Keys (or import session)');
+      }
       throw new Error(`OAuth token exchange failed (${res.status}): ${errText.slice(0, 140)}`);
     }
 
@@ -687,17 +703,22 @@ class MobileEngine {
     const email = await this._fetchProviderEmail(prov, accessToken);
     const label = prov === 'onedrive' ? 'Microsoft OneDrive' : prov === 'dropbox' ? 'Dropbox' : 'Google Drive';
     const acc = this.addAccount(prov, email || `${prov} account`, label);
-    await this.ensureCloudFolder(prov).catch(() => {});
-    await this.syncRemoteCloudFiles(prov).catch(() => {});
     this.notifyListeners('auth_success', acc);
+    Promise.resolve().then(async () => {
+      await this.ensureCloudFolder(prov).catch(() => {});
+      await this.syncRemoteCloudFiles(prov).catch(() => {});
+    });
     return acc;
   }
 
   async _fetchProviderEmail(prov, accessToken) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
     try {
       if (prov === 'google') {
         const uRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-          headers: { Authorization: `Bearer ${accessToken}` }
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: ctrl ? ctrl.signal : undefined
         });
         if (uRes.ok) {
           const u = await uRes.json();
@@ -705,7 +726,8 @@ class MobileEngine {
         }
       } else if (prov === 'onedrive') {
         const uRes = await fetch('https://graph.microsoft.com/v1.0/me', {
-          headers: { Authorization: `Bearer ${accessToken}` }
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: ctrl ? ctrl.signal : undefined
         });
         if (uRes.ok) {
           const u = await uRes.json();
@@ -714,7 +736,8 @@ class MobileEngine {
       } else if (prov === 'dropbox') {
         const uRes = await fetch('https://api.dropboxapi.com/2/users/get_current_account', {
           method: 'POST',
-          headers: { Authorization: `Bearer ${accessToken}` }
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: ctrl ? ctrl.signal : undefined
         });
         if (uRes.ok) {
           const u = await uRes.json();
@@ -722,6 +745,9 @@ class MobileEngine {
         }
       }
     } catch (_) {}
+    finally {
+      if (timer) clearTimeout(timer);
+    }
     return '';
   }
 
@@ -2181,7 +2207,7 @@ class MobileEngine {
 
   // ─── In-App APK & PWA Auto-Update ────────────────────────────────────────────
 
-  async checkForMobileUpdates(currentVersion = '1.0.70', options = {}) {
+  async checkForMobileUpdates(currentVersion = '1.0.71', options = {}) {
     const shouldNotify = options.notify !== false;
     const forceNotify = Boolean(options.forceNotify);
 
