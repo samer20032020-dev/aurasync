@@ -13,6 +13,8 @@ const LEGACY_KDF_ITERATIONS = 100000;
 const VAULT_KDF_ITERATIONS = 600000;
 const MAX_HEADER_NAME_BYTES = 1024;
 const MAX_PREVIEW_BYTES = 32 * 1024 * 1024;
+const STREAM_HIGH_WATER_MARK = 256 * 1024; // 256 KB streaming chunks for multi-GB files
+const MIN_FREE_DISK_HEADROOM = 4 * 1024 * 1024;
 const VERIFIER_CONTEXT = Buffer.from('AuraSync vault password verifier v2', 'utf8');
 const KEY_WRAP_CONTEXT = Buffer.from('AuraSync vault data key v2', 'utf8');
 const MIN_PASSWORD_LENGTH = 4;
@@ -201,7 +203,52 @@ async function* walkDirectory(root) {
   }
 }
 
-async function writeArchiveRecord(sink, relPath, type, absPath) {
+function createVaultAbortError() {
+  const err = new Error('تم إلغاء العملية بأمان دون المساس بالملفات الأصلية');
+  err.code = 'VAULT_ABORTED';
+  return err;
+}
+
+function throwIfAborted(signal) {
+  if (signal && signal.aborted) {
+    throw createVaultAbortError();
+  }
+}
+
+function applyOsHiddenAttributes(targetPath, hide = true) {
+  if (process.platform !== 'win32' || !targetPath) return;
+  try {
+    const { execFile } = require('child_process');
+    const args = hide ? ['+h', '+s', targetPath] : ['-h', '-s', targetPath];
+    execFile('attrib', args, { windowsHide: true, timeout: 4000 }, () => {});
+  } catch (_) {}
+}
+
+async function ensureDiskSpace(targetDir, requiredBytes) {
+  if (!requiredBytes || requiredBytes <= 0 || typeof fs.promises.statfs !== 'function') return;
+  try {
+    let probeDir = targetDir;
+    while (probeDir && !fs.existsSync(probeDir)) {
+      const parent = path.dirname(probeDir);
+      if (parent === probeDir) break;
+      probeDir = parent;
+    }
+    const stat = await fs.promises.statfs(probeDir || '.');
+    const available = Number(stat.bavail) * Number(stat.bsize);
+    const needed = Number(requiredBytes) + MIN_FREE_DISK_HEADROOM;
+    if (Number.isFinite(available) && available < needed) {
+      const availMB = (available / (1024 * 1024)).toFixed(1);
+      const needMB = (needed / (1024 * 1024)).toFixed(1);
+      throw new Error(`مساحة القرص غير كافية للعملية (المتاح ${availMB} MB، المطلوب ${needMB} MB)`);
+    }
+  } catch (err) {
+    if (err && String(err.message || '').includes('مساحة القرص')) throw err;
+  }
+}
+
+async function writeArchiveRecord(sink, relPath, type, absPath, options = {}) {
+  const { signal, onChunkBytes } = options;
+  throwIfAborted(signal);
   const nameBuf = Buffer.from(relPath, 'utf8');
   if (!nameBuf.length || nameBuf.length > MAX_ARCHIVE_PATH_BYTES) {
     throw new Error('اسم مسار داخل المجلد غير صالح أو طويل جداً');
@@ -218,10 +265,12 @@ async function writeArchiveRecord(sink, relPath, type, absPath) {
   await writeChunk(sink, head);
   await writeChunk(sink, nameBuf);
   if (type === 'file') {
-    const input = fs.createReadStream(absPath);
+    const input = fs.createReadStream(absPath, { highWaterMark: STREAM_HIGH_WATER_MARK });
     try {
       for await (const chunk of input) {
+        throwIfAborted(signal);
         await writeChunk(sink, chunk);
+        if (onChunkBytes) onChunkBytes(chunk.length, relPath);
       }
     } catch (error) {
       input.destroy();
@@ -299,6 +348,87 @@ class VaultManager {
     this.sessionKey = null;
     this.storageDir = null;
     this.tempKeys = new Map();
+    this.activeOps = new Map();
+    this.lastActivityAt = Date.now();
+    this.inactivityTimer = null;
+    this.onAutoLockCallback = null;
+  }
+
+  touchActivity() {
+    this.lastActivityAt = Date.now();
+  }
+
+  getSecuritySettings() {
+    const rawMins = Number(db.getSetting('vault_autolock_minutes', '5'));
+    const autoLockMinutes = Number.isFinite(rawMins) && rawMins >= 0 && rawMins <= 120 ? rawMins : 5;
+    const lockOnMinimize = db.getSetting('vault_lock_on_minimize', 'true') !== 'false';
+    return { autoLockMinutes, lockOnMinimize };
+  }
+
+  setSecuritySettings({ autoLockMinutes, lockOnMinimize } = {}) {
+    if (autoLockMinutes !== undefined) {
+      const mins = Math.max(0, Math.min(120, Math.round(Number(autoLockMinutes) || 0)));
+      db.setSetting('vault_autolock_minutes', String(mins));
+    }
+    if (lockOnMinimize !== undefined) {
+      db.setSetting('vault_lock_on_minimize', lockOnMinimize ? 'true' : 'false');
+    }
+    this.touchActivity();
+    return this.getSecuritySettings();
+  }
+
+  startInactivityMonitor(onAutoLock) {
+    if (typeof onAutoLock === 'function') this.onAutoLockCallback = onAutoLock;
+    if (this.inactivityTimer) return;
+    this.inactivityTimer = setInterval(async () => {
+      try {
+        if (!this.isUnlocked() || this.activeOps.size > 0) return;
+        const { autoLockMinutes } = this.getSecuritySettings();
+        if (!autoLockMinutes || autoLockMinutes <= 0) return;
+        if (Date.now() - this.lastActivityAt >= autoLockMinutes * 60 * 1000) {
+          await this.relockAllTempEntries().catch(() => {});
+          this.lockVault();
+          if (typeof this.onAutoLockCallback === 'function') {
+            this.onAutoLockCallback();
+          }
+        }
+      } catch (_) {}
+    }, 15000);
+    if (typeof this.inactivityTimer.unref === 'function') {
+      this.inactivityTimer.unref();
+    }
+  }
+
+  createOperation(label = '') {
+    const opId = `vop_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const controller = new AbortController();
+    this.activeOps.set(opId, { controller, label, startedAt: Date.now() });
+    this.touchActivity();
+    return { opId, controller, signal: controller.signal };
+  }
+
+  finishOperation(opId) {
+    if (opId) this.activeOps.delete(opId);
+    this.touchActivity();
+  }
+
+  cancelOperation(opId) {
+    if (opId && this.activeOps.has(opId)) {
+      this.activeOps.get(opId).controller.abort();
+      return { success: true, cancelled: 1 };
+    }
+    return this.cancelActiveOperations();
+  }
+
+  cancelActiveOperations() {
+    let count = 0;
+    for (const entry of this.activeOps.values()) {
+      try {
+        entry.controller.abort();
+        count++;
+      } catch (_) {}
+    }
+    return { success: true, cancelled: count };
   }
 
   getStorageDir() {
@@ -310,8 +440,44 @@ class VaultManager {
     if (!fs.existsSync(vaultDir)) {
       fs.mkdirSync(vaultDir, { recursive: true });
     }
+    applyOsHiddenAttributes(vaultDir, true);
     this.storageDir = vaultDir;
     return this.storageDir;
+  }
+
+  syncEncryptedMetadataIndex(providedKey = null) {
+    const key = providedKey || this.sessionKey;
+    if (!Buffer.isBuffer(key) || key.length !== 32) return false;
+    try {
+      const storageDir = this.getStorageDir();
+      const metaPath = path.join(storageDir, 'vault_meta.vlt');
+      const tempPath = `${metaPath}.tmp-${crypto.randomBytes(4).toString('hex')}`;
+      const payload = Buffer.from(JSON.stringify({
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        items: db.getVaultItems().map((it) => ({
+          id: it.id,
+          file_name: it.file_name,
+          original_path: it.original_path,
+          current_path: it.current_path,
+          file_size: it.file_size,
+          file_type: it.file_type,
+          mode: it.mode,
+          created_at: it.created_at
+        }))
+      }), 'utf8');
+      const iv = crypto.randomBytes(12);
+      const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+      cipher.setAAD(Buffer.from('AURAVAULT_META_V1', 'utf8'));
+      const enc = Buffer.concat([cipher.update(payload), cipher.final()]);
+      const out = Buffer.concat([Buffer.from('AURAMETA1', 'utf8'), iv, cipher.getAuthTag(), enc]);
+      fs.writeFileSync(tempPath, out);
+      fs.renameSync(tempPath, metaPath);
+      applyOsHiddenAttributes(metaPath, true);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   hasPassword() {
@@ -434,6 +600,8 @@ class VaultManager {
     if (!key) throw new Error('كلمة المرور غير صحيحة');
     if (this.sessionKey) this.sessionKey.fill(0);
     this.sessionKey = key;
+    this.touchActivity();
+    this.syncEncryptedMetadataIndex(key);
     return { success: true, stats: db.getVaultStats() };
   }
 
@@ -452,6 +620,7 @@ class VaultManager {
       this.persistV2Key(newPassword, key, newHint);
       if (this.sessionKey) this.sessionKey.fill(0);
       this.sessionKey = Buffer.from(key);
+      this.syncEncryptedMetadataIndex(key);
       return { success: true };
     } finally {
       key.fill(0);
@@ -471,10 +640,15 @@ class VaultManager {
   }
 
   getStatus() {
+    const sec = this.getSecuritySettings();
     return {
       hasPassword: this.hasPassword(),
       isUnlocked: this.isUnlocked(),
       hint: db.getSetting('vault_hint') || '',
+      autoLockMinutes: sec.autoLockMinutes,
+      lockOnMinimize: sec.lockOnMinimize,
+      hasActiveOps: this.activeOps.size > 0,
+      osHidden: process.platform === 'win32',
       stats: db.getVaultStats()
     };
   }
@@ -495,97 +669,159 @@ class VaultManager {
     return 'file';
   }
 
-  // Encrypt file using AES-256-GCM with streamed pipeline
-  async encryptFile(inputPath, outputPath, key, originalName) {
+  // Encrypt file using AES-256-GCM with streamed 256KB chunks, progress, and safe rollback on cancel/error
+  async encryptFile(inputPath, outputPath, key, originalName, options = {}) {
+    const { signal, onProgress } = options || {};
     return new Promise((resolve, reject) => {
+      let settled = false;
+      let input = null;
+      let output = null;
+      let cipher = null;
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+        try { if (input) input.destroy(); } catch (_) {}
+        try { if (cipher) cipher.destroy(); } catch (_) {}
+        try { if (output) output.destroy(); } catch (_) {}
+        try { if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch (_) {}
+        reject(err);
+      };
+      const onAbort = () => fail(createVaultAbortError());
+
       try {
+        throwIfAborted(signal);
         const safeName = validateOriginalName(originalName || path.basename(inputPath));
         if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error('مفتاح التشفير غير صالح');
+        const totalBytes = fs.statSync(inputPath).size;
         const iv = crypto.randomBytes(12);
-        const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-        const input = fs.createReadStream(inputPath);
-        const output = fs.createWriteStream(outputPath, { flags: 'wx' });
+        cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+        input = fs.createReadStream(inputPath, { highWaterMark: STREAM_HIGH_WATER_MARK });
+        output = fs.createWriteStream(outputPath, { flags: 'wx', highWaterMark: STREAM_HIGH_WATER_MARK });
         const nameBuf = Buffer.from(safeName, 'utf8');
         const header = buildHeader(MAGIC_HEADER, iv, nameBuf);
         cipher.setAAD(makeHeaderAad(header, nameBuf.length));
         output.write(header);
 
-        input.on('error', (err) => {
-          output.destroy();
-          try { fs.unlinkSync(outputPath); } catch (_) {}
-          reject(err);
+        if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+        let processed = 0;
+        let lastEmit = 0;
+        if (onProgress) {
+          onProgress({ bytesProcessed: 0, totalBytes, percent: 0, fileName: safeName });
+        }
+        input.on('data', (chunk) => {
+          processed += chunk.length;
+          if (onProgress) {
+            const now = Date.now();
+            if (now - lastEmit >= 90 || processed >= totalBytes) {
+              lastEmit = now;
+              const pct = totalBytes > 0 ? Math.min(99, Math.round((processed / totalBytes) * 100)) : 100;
+              onProgress({ bytesProcessed: processed, totalBytes, percent: pct, fileName: safeName });
+            }
+          }
         });
 
-        output.on('error', (err) => {
-          input.destroy();
-          try { fs.unlinkSync(outputPath); } catch (_) {}
-          reject(err);
-        });
-
-        cipher.on('error', (err) => {
-          input.destroy();
-          output.destroy();
-          try { fs.unlinkSync(outputPath); } catch (_) {}
-          reject(err);
-        });
+        input.on('error', fail);
+        output.on('error', fail);
+        cipher.on('error', fail);
 
         input.pipe(cipher).pipe(output);
 
         output.on('finish', () => {
+          if (settled) return;
+          if (signal && onAbort) signal.removeEventListener('abort', onAbort);
           try {
+            throwIfAborted(signal);
             const authTag = cipher.getAuthTag();
             const fd = fs.openSync(outputPath, 'r+');
-            try { fs.writeSync(fd, authTag, 0, 16, 22); } finally { fs.closeSync(fd); }
+            try {
+              fs.writeSync(fd, authTag, 0, 16, 22);
+              fs.fsyncSync(fd);
+            } finally {
+              fs.closeSync(fd);
+            }
+            if (onProgress) {
+              onProgress({ bytesProcessed: totalBytes, totalBytes, percent: 100, fileName: safeName });
+            }
+            settled = true;
             resolve();
           } catch (e) {
-            try { fs.unlinkSync(outputPath); } catch (_) {}
-            reject(e);
+            fail(e);
           }
         });
       } catch (err) {
-        reject(err);
+        fail(err);
       }
     });
   }
 
-  // Decrypt file using AES-256-GCM
-  async decryptFile(inputPath, outputPath, key) {
+  // Decrypt file using AES-256-GCM with streamed 256KB chunks, progress, and auth-tag verification
+  async decryptFile(inputPath, outputPath, key, options = {}) {
+    const { signal, onProgress } = options || {};
     return new Promise((resolve, reject) => {
+      let settled = false;
+      let input = null;
+      let output = null;
+      let decipher = null;
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+        try { if (input) input.destroy(); } catch (_) {}
+        try { if (decipher) decipher.destroy(); } catch (_) {}
+        try { if (output) output.destroy(); } catch (_) {}
+        try { if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch (_) {}
+        reject(err);
+      };
+      const onAbort = () => fail(createVaultAbortError());
+
       try {
+        throwIfAborted(signal);
         if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error('مفتاح فك التشفير غير صالح');
         const parsed = readHeaderFromFile(inputPath);
-        const decipher = crypto.createDecipheriv('aes-256-gcm', key, parsed.iv);
+        const totalBytes = Math.max(0, fs.statSync(inputPath).size - parsed.dataOffset);
+        decipher = crypto.createDecipheriv('aes-256-gcm', key, parsed.iv);
         decipher.setAuthTag(parsed.tag);
         if (parsed.version >= 2) decipher.setAAD(parsed.aad);
-        const input = fs.createReadStream(inputPath, { start: parsed.dataOffset });
-        const output = fs.createWriteStream(outputPath, { flags: 'wx' });
+        input = fs.createReadStream(inputPath, { start: parsed.dataOffset, highWaterMark: STREAM_HIGH_WATER_MARK });
+        output = fs.createWriteStream(outputPath, { flags: 'wx', highWaterMark: STREAM_HIGH_WATER_MARK });
 
-        const cleanupAndReject = (err) => {
-          output.destroy();
-          try { fs.unlinkSync(outputPath); } catch (_) {}
-          reject(err);
-        };
+        if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
-        input.on('error', cleanupAndReject);
-
-        output.on('error', (err) => {
-          input.destroy();
-          try { fs.unlinkSync(outputPath); } catch (_) {}
-          reject(err);
+        let processed = 0;
+        let lastEmit = 0;
+        input.on('data', (chunk) => {
+          processed += chunk.length;
+          if (onProgress) {
+            const now = Date.now();
+            if (now - lastEmit >= 90 || processed >= totalBytes) {
+              lastEmit = now;
+              const pct = totalBytes > 0 ? Math.min(99, Math.round((processed / totalBytes) * 100)) : 100;
+              onProgress({ bytesProcessed: processed, totalBytes, percent: pct, fileName: parsed.originalName });
+            }
+          }
         });
 
+        input.on('error', fail);
+        output.on('error', fail);
         decipher.on('error', () => {
-          input.destroy();
-          output.destroy();
-          try { fs.unlinkSync(outputPath); } catch (_) {}
-          reject(new Error('فشل فك التشفير: كلمة المرور خاطئة أو الملف تالف'));
+          fail(new Error('فشل فك التشفير: كلمة المرور خاطئة أو الملف تالف'));
         });
 
         input.pipe(decipher).pipe(output);
 
-        output.on('finish', () => resolve({ originalName: parsed.originalName }));
+        output.on('finish', () => {
+          if (settled) return;
+          if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+          settled = true;
+          if (onProgress) {
+            onProgress({ bytesProcessed: totalBytes, totalBytes, percent: 100, fileName: parsed.originalName });
+          }
+          resolve({ originalName: parsed.originalName });
+        });
       } catch (err) {
-        reject(err);
+        fail(err);
       }
     });
   }
@@ -611,20 +847,23 @@ class VaultManager {
   }
 
   // Encrypt an entire directory tree into one authenticated streaming container.
-  async packDirectory(inputDir, outputPath, key, originalName) {
+  async packDirectory(inputDir, outputPath, key, originalName, options = {}) {
+    const { signal, onProgress, totalBytesHint } = options || {};
+    throwIfAborted(signal);
     const safeName = validateOriginalName(originalName || path.basename(inputDir));
     if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error('مفتاح التشفير غير صالح');
+    const totalBytes = typeof totalBytesHint === 'number' ? totalBytesHint : await this.getDirectorySize(inputDir);
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
     const nameBuf = Buffer.from(safeName, 'utf8');
     const header = buildHeader(MAGIC_DIR, iv, nameBuf);
     cipher.setAAD(makeHeaderAad(header, nameBuf.length));
-    const output = fs.createWriteStream(outputPath, { flags: 'wx' });
+    const output = fs.createWriteStream(outputPath, { flags: 'wx', highWaterMark: STREAM_HIGH_WATER_MARK });
 
     const cleanup = () => {
       try { cipher.destroy(); } catch (_) {}
       try { output.destroy(); } catch (_) {}
-      try { fs.unlinkSync(outputPath); } catch (_) {}
+      try { if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch (_) {}
     };
 
     try {
@@ -635,15 +874,43 @@ class VaultManager {
         output.once('error', reject);
         cipher.once('error', reject);
       });
-      for await (const entry of walkDirectory(inputDir)) {
-        await writeArchiveRecord(cipher, entry.relPath, entry.type, entry.absPath);
+      let processed = 0;
+      let lastEmit = 0;
+      if (onProgress) {
+        onProgress({ bytesProcessed: 0, totalBytes, percent: 0, fileName: safeName });
       }
+      for await (const entry of walkDirectory(inputDir)) {
+        throwIfAborted(signal);
+        await writeArchiveRecord(cipher, entry.relPath, entry.type, entry.absPath, {
+          signal,
+          onChunkBytes: (n, rel) => {
+            processed += n;
+            if (onProgress) {
+              const now = Date.now();
+              if (now - lastEmit >= 90 || processed >= totalBytes) {
+                lastEmit = now;
+                const pct = totalBytes > 0 ? Math.min(99, Math.round((processed / totalBytes) * 100)) : 100;
+                onProgress({ bytesProcessed: processed, totalBytes, percent: pct, fileName: `${safeName}/${rel}` });
+              }
+            }
+          }
+        });
+      }
+      throwIfAborted(signal);
       await writeChunk(cipher, Buffer.alloc(RECORD_HEADER_BYTES)); // end marker
       cipher.end();
       await pipeDone;
       const authTag = cipher.getAuthTag();
       const fd = fs.openSync(outputPath, 'r+');
-      try { fs.writeSync(fd, authTag, 0, 16, 22); } finally { fs.closeSync(fd); }
+      try {
+        fs.writeSync(fd, authTag, 0, 16, 22);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      if (onProgress) {
+        onProgress({ bytesProcessed: totalBytes, totalBytes, percent: 100, fileName: safeName });
+      }
     } catch (error) {
       cleanup();
       throw error;
@@ -651,7 +918,9 @@ class VaultManager {
   }
 
   // Decrypt and extract a folder container into destDir (created if needed).
-  async unpackDirectory(inputPath, destDir, key) {
+  async unpackDirectory(inputPath, destDir, key, options = {}) {
+    const { signal, onProgress, totalBytesHint = 0 } = options || {};
+    throwIfAborted(signal);
     if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error('مفتاح فك التشفير غير صالح');
     const { parsed, stream } = createDecryptedReader(inputPath, key);
     if (parsed.entryType !== 'folder') throw new Error('هذا الملف ليس مجلد AuraSync مشفر');
@@ -663,8 +932,12 @@ class VaultManager {
       createdRoot = true;
     }
     const emptyHead = Buffer.alloc(RECORD_HEADER_BYTES);
+    let processed = 0;
+    let lastEmit = 0;
+    const totalBytes = totalBytesHint || 0;
     try {
       for (;;) {
+        throwIfAborted(signal);
         const head = await reader.read(RECORD_HEADER_BYTES);
         const type = head[0];
         if (type === 0x00 && head.equals(emptyHead)) break;
@@ -682,7 +955,7 @@ class VaultManager {
           continue;
         }
         fs.mkdirSync(path.dirname(entryPath), { recursive: true });
-        const writable = fs.createWriteStream(entryPath, { flags: 'wx' });
+        const writable = fs.createWriteStream(entryPath, { flags: 'wx', highWaterMark: STREAM_HIGH_WATER_MARK });
         try {
           await reader.pipeTo(size, writable);
           await new Promise((resolve, reject) => {
@@ -690,11 +963,23 @@ class VaultManager {
             writable.once('error', reject);
             writable.end();
           });
+          processed += size;
+          if (onProgress) {
+            const now = Date.now();
+            if (now - lastEmit >= 90 || (totalBytes > 0 && processed >= totalBytes)) {
+              lastEmit = now;
+              const pct = totalBytes > 0 ? Math.min(99, Math.round((processed / totalBytes) * 100)) : 50;
+              onProgress({ bytesProcessed: processed, totalBytes, percent: pct, fileName: `${parsed.originalName}/${rel}` });
+            }
+          }
         } catch (error) {
           try { writable.destroy(); } catch (_) {}
           try { fs.unlinkSync(entryPath); } catch (_) {}
           throw error;
         }
+      }
+      if (onProgress) {
+        onProgress({ bytesProcessed: totalBytes || processed, totalBytes: totalBytes || processed, percent: 100, fileName: parsed.originalName });
       }
     } catch (error) {
       if (createdRoot) {
@@ -707,7 +992,10 @@ class VaultManager {
   }
 
   // 1. Lock: encrypts in place (filename -> filename.aura)
-  async lockItem(targetPath, password) {
+  async lockItem(targetPath, passwordOrOpts) {
+    const opts = (passwordOrOpts && typeof passwordOrOpts === 'object')
+      ? passwordOrOpts
+      : { password: passwordOrOpts };
     if (!fs.existsSync(targetPath)) {
       throw new Error(`الملف غير موجود: ${targetPath}`);
     }
@@ -715,24 +1003,38 @@ class VaultManager {
     if (fs.lstatSync(targetPath).isSymbolicLink()) throw new Error('لا يمكن قفل رابط رمزي مباشرة');
 
     const isDirectory = stat.isDirectory();
-    const key = this.getKey(password);
-    const fileName = path.basename(targetPath);
+    const folderSize = isDirectory ? await this.getDirectorySize(targetPath) : stat.size;
     const dir = path.dirname(targetPath);
+    await ensureDiskSpace(dir, folderSize);
+
+    const key = this.getKey(opts.password);
+    const fileName = path.basename(targetPath);
     const encryptedPath = this.uniquePath(path.join(dir, `${fileName}.aura`));
 
     try {
       if (isDirectory) {
-        await this.packDirectory(targetPath, encryptedPath, key, fileName);
+        await this.packDirectory(targetPath, encryptedPath, key, fileName, {
+          signal: opts.signal,
+          onProgress: opts.onProgress,
+          totalBytesHint: folderSize
+        });
       } else {
-        await this.encryptFile(targetPath, encryptedPath, key, fileName);
+        await this.encryptFile(targetPath, encryptedPath, key, fileName, {
+          signal: opts.signal,
+          onProgress: opts.onProgress
+        });
       }
+      if (!fs.existsSync(encryptedPath) || fs.statSync(encryptedPath).size < 40) {
+        throw new Error('فشل التحقق من سلامة الملف المشفر قبل حذف الأصل');
+      }
+    } catch (err) {
+      try { if (fs.existsSync(encryptedPath)) fs.unlinkSync(encryptedPath); } catch (_) {}
+      throw err;
     } finally {
       key.fill(0);
     }
 
-    const folderSize = isDirectory ? await this.getDirectorySize(targetPath) : stat.size;
-
-    // Remove the plaintext original (file or whole folder)
+    // Remove the plaintext original (file or whole folder) ONLY after verified encryption
     if (isDirectory) {
       await fs.promises.rm(targetPath, { recursive: true, force: true });
     } else {
@@ -752,6 +1054,7 @@ class VaultManager {
       is_locked: 1,
       notes: isDirectory ? 'مجلد مقفل ومشفر في مكانه' : 'مقفل ومشفر في مكانه'
     });
+    this.syncEncryptedMetadataIndex();
 
     return item;
   }
@@ -806,6 +1109,7 @@ class VaultManager {
     } else {
       await moveFile(targetPath, storagePath);
     }
+    applyOsHiddenAttributes(storagePath, true);
 
     const fileType = isDirectory ? 'folder' : this.detectFileType(fileName);
     const item = db.addVaultItem({
@@ -820,12 +1124,16 @@ class VaultManager {
       is_locked: 1,
       notes: isDirectory ? 'مجلد مخفي في الخزنة' : 'مخفي في الخزنة'
     });
+    this.syncEncryptedMetadataIndex();
 
     return item;
   }
 
-  // 3. Lock & Hide: encrypts AND moves to vault storage (Maximum Protection)
-  async lockAndHideItem(targetPath, password) {
+  // 3. Lock & Hide: encrypts AND moves to hidden OS vault storage (Maximum Protection)
+  async lockAndHideItem(targetPath, passwordOrOpts) {
+    const opts = (passwordOrOpts && typeof passwordOrOpts === 'object')
+      ? passwordOrOpts
+      : { password: passwordOrOpts };
     if (!fs.existsSync(targetPath)) {
       throw new Error(`الملف غير موجود: ${targetPath}`);
     }
@@ -833,26 +1141,41 @@ class VaultManager {
     const isDirectory = stat.isDirectory();
     if (fs.lstatSync(targetPath).isSymbolicLink()) throw new Error('لا يمكن قفل رابط رمزي مباشرة');
 
-    const key = this.getKey(password);
-    const fileName = path.basename(targetPath);
+    const folderSize = isDirectory ? await this.getDirectorySize(targetPath) : stat.size;
     const storageDir = this.getStorageDir();
-    const safeId = `vlt_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    await ensureDiskSpace(storageDir, folderSize);
+
+    const key = this.getKey(opts.password);
+    const fileName = path.basename(targetPath);
+    const safeId = `vlt_${crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}_${crypto.randomBytes(6).toString('hex')}`}`;
     const storagePath = path.join(storageDir, `${safeId}.aura`);
 
-    // Encrypt directly to vault storage
+    // Encrypt directly to hidden vault storage
     try {
       if (isDirectory) {
-        await this.packDirectory(targetPath, storagePath, key, fileName);
+        await this.packDirectory(targetPath, storagePath, key, fileName, {
+          signal: opts.signal,
+          onProgress: opts.onProgress,
+          totalBytesHint: folderSize
+        });
       } else {
-        await this.encryptFile(targetPath, storagePath, key, fileName);
+        await this.encryptFile(targetPath, storagePath, key, fileName, {
+          signal: opts.signal,
+          onProgress: opts.onProgress
+        });
       }
+      if (!fs.existsSync(storagePath) || fs.statSync(storagePath).size < 40) {
+        throw new Error('فشل التحقق من سلامة الملف المشفر قبل حذف الأصل');
+      }
+      applyOsHiddenAttributes(storagePath, true);
+    } catch (err) {
+      try { if (fs.existsSync(storagePath)) fs.unlinkSync(storagePath); } catch (_) {}
+      throw err;
     } finally {
       key.fill(0);
     }
 
-    const folderSize = isDirectory ? await this.getDirectorySize(targetPath) : stat.size;
-
-    // Remove plaintext original (file or whole folder)
+    // Remove plaintext original ONLY after authenticated encryption completes
     if (isDirectory) {
       await fs.promises.rm(targetPath, { recursive: true, force: true });
     } else {
@@ -872,12 +1195,17 @@ class VaultManager {
       is_locked: 1,
       notes: isDirectory ? 'مجلد مقفل ومشفر ومخفي تماماً' : 'مقفل ومشفر ومخفي تماماً'
     });
+    this.syncEncryptedMetadataIndex();
 
     return item;
   }
 
   // Restore item back to its original location
-  async restoreItem(itemId, password) {
+  async restoreItem(itemId, passwordOrOpts) {
+    const opts = (passwordOrOpts && typeof passwordOrOpts === 'object')
+      ? passwordOrOpts
+      : { password: passwordOrOpts };
+    const password = opts.password;
     const item = db.getVaultItemById(itemId);
     if (!item) {
       throw new Error('العنصر غير موجود في الخزنة');
@@ -887,11 +1215,12 @@ class VaultManager {
       throw new Error(`الملف المشفر/المخزن غير موجود على القرص: ${item.current_path}`);
     }
 
-    // Ensure target folder exists
+    // Ensure target folder exists & verify free disk space before restoring
     const targetDir = path.dirname(item.original_path);
     if (!fs.existsSync(targetDir)) {
       fs.mkdirSync(targetDir, { recursive: true });
     }
+    await ensureDiskSpace(targetDir, item.file_size || 0);
 
     const isFolder = item.file_type === 'folder';
     let destPath = item.original_path;
@@ -909,31 +1238,36 @@ class VaultManager {
     if (isFolder) {
       if (item.mode === 'hide') {
         await moveDirectory(item.current_path, destPath);
+        applyOsHiddenAttributes(destPath, false);
       } else {
-        // lock / lock_hide → decrypt + extract
         const key = this.getKey(password);
-        try { await this.unpackDirectory(item.current_path, destPath, key); }
-        finally { key.fill(0); }
+        try {
+          await this.unpackDirectory(item.current_path, destPath, key, {
+            signal: opts.signal,
+            onProgress: opts.onProgress,
+            totalBytesHint: item.file_size || 0
+          });
+        } finally { key.fill(0); }
         try { fs.unlinkSync(item.current_path); }
         catch (error) { throw new Error(`تمت استعادة المجلد لكن تعذر حذف النسخة المشفرة: ${error.message}`); }
       }
-    } else if (item.mode === 'lock') {
+    } else if (item.mode === 'lock' || item.mode === 'lock_hide') {
       const key = this.getKey(password);
-      try { await this.decryptFile(item.current_path, destPath, key); }
-      finally { key.fill(0); }
+      try {
+        await this.decryptFile(item.current_path, destPath, key, {
+          signal: opts.signal,
+          onProgress: opts.onProgress
+        });
+      } finally { key.fill(0); }
       try { fs.unlinkSync(item.current_path); }
       catch (error) { throw new Error(`تمت استعادة الملف لكن تعذر حذف النسخة المشفرة: ${error.message}`); }
     } else if (item.mode === 'hide') {
       await moveFile(item.current_path, destPath);
-    } else if (item.mode === 'lock_hide') {
-      const key = this.getKey(password);
-      try { await this.decryptFile(item.current_path, destPath, key); }
-      finally { key.fill(0); }
-      try { fs.unlinkSync(item.current_path); }
-      catch (error) { throw new Error(`تمت استعادة الملف لكن تعذر حذف النسخة المشفرة: ${error.message}`); }
+      applyOsHiddenAttributes(destPath, false);
     }
 
     db.deleteVaultItem(itemId);
+    this.syncEncryptedMetadataIndex();
     return { success: true, restoredPath: destPath, isFolder };
   }
 
@@ -957,6 +1291,7 @@ class VaultManager {
 
     this.clearTempRegistration(itemId);
     db.deleteVaultItem(itemId);
+    this.syncEncryptedMetadataIndex();
     return { success: true };
   }
 

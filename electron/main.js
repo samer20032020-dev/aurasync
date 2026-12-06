@@ -92,7 +92,11 @@ const transferEngine = lazyMod(() => {
   return _transferMod;
 });
 const snapshots = lazyMod(() => require('./snapshots'));
-const vaultManager = lazyMod(() => require('./vault-manager'));
+let _vaultLoaded = false;
+const vaultManager = lazyMod(() => {
+  _vaultLoaded = true;
+  return require('./vault-manager');
+});
 const contextMenu = lazyMod(() => require('./context-menu'));
 const browserGuard = lazyMod(() => {
   _browserGuardLoaded = true;
@@ -882,7 +886,23 @@ function createWindow() {
     return { action: 'deny' };
   });
 
-  // Minimize to tray on close
+  // Minimize to tray on close & optionally auto-lock Vault on minimize/hide
+  const autoLockVaultOnMinimize = () => {
+    if (!_vaultLoaded) return;
+    try {
+      const sec = vaultManager.getSecuritySettings();
+      if (!sec.lockOnMinimize || !vaultManager.isUnlocked() || vaultManager.hasActiveOperations()) return;
+      vaultManager.relockAllTempEntries().catch(() => {});
+      vaultManager.lockVault();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('vault:locked', { reason: 'minimize' });
+        mainWindow.webContents.send('vault:updated');
+      }
+    } catch (_) {}
+  };
+  mainWindow.on('minimize', autoLockVaultOnMinimize);
+  mainWindow.on('hide', autoLockVaultOnMinimize);
+
   mainWindow.on('close', (event) => {
     if (!app.isQuitting) {
       const minimizeToTray = db.getSetting('minimizeToTray', 'true') === 'true';
@@ -920,7 +940,7 @@ function setupIpcHandlers() {
       try {
         return require('../package.json').version;
       } catch (__) {
-        return '1.7.111';
+        return '1.7.112';
       }
     }
   });
@@ -1899,11 +1919,26 @@ function setupIpcHandlers() {
     return vaultManager.getStatus();
   });
 
+  const ensureVaultInactivityMonitor = () => {
+    vaultManager.startInactivityMonitor(async () => {
+      try {
+        await vaultManager.relockAllTempEntries().catch(() => {});
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('vault:locked', { reason: 'inactivity' });
+          mainWindow.webContents.send('vault:updated');
+        }
+      } catch (_) {}
+    });
+  };
+
   ipcMain.handle('vault:set-password', async (event, { password, hint }) => {
-    return vaultManager.setPassword(password, hint);
+    const res = vaultManager.setPassword(password, hint);
+    ensureVaultInactivityMonitor();
+    return res;
   });
 
   ipcMain.handle('vault:change-password', async (event, { oldPassword, newPassword, hint }) => {
+    vaultManager.touchActivity();
     return vaultManager.changePassword(oldPassword, newPassword, hint);
   });
 
@@ -1912,13 +1947,42 @@ function setupIpcHandlers() {
   });
 
   ipcMain.handle('vault:unlock', async (event, password) => {
-    return vaultManager.unlockVault(password);
+    const res = vaultManager.unlockVault(password);
+    ensureVaultInactivityMonitor();
+    return res;
   });
 
   ipcMain.handle('vault:lock', async () => {
     // Re-encrypt any temporarily-opened folders so they lock again automatically.
     await vaultManager.relockAllTempEntries().catch(() => {});
-    return vaultManager.lockVault();
+    const res = vaultManager.lockVault();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('vault:locked', { reason: 'manual' });
+      mainWindow.webContents.send('vault:updated');
+    }
+    return res;
+  });
+
+  ipcMain.handle('vault:cancel', async (event, opId) => {
+    if (opId) {
+      const r = vaultManager.cancelOperation(opId);
+      if (r && r.cancelled) return r;
+    }
+    return vaultManager.cancelActiveOperations();
+  });
+
+  ipcMain.handle('vault:set-security-settings', async (event, settings) => {
+    const res = vaultManager.setSecuritySettings(settings || {});
+    ensureVaultInactivityMonitor();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('vault:updated');
+    }
+    return res;
+  });
+
+  ipcMain.handle('vault:touch-activity', async () => {
+    vaultManager.touchActivity();
+    return { success: true };
   });
 
   ipcMain.handle('vault:relock-temp', async (event, { id }) => {
@@ -1937,29 +2001,54 @@ function setupIpcHandlers() {
     return vaultManager.getItems();
   });
 
-  ipcMain.handle('vault:action', async (event, { mode, filePath, password }) => {
-    let res;
-    if (mode === 'lock') {
-      res = await vaultManager.lockItem(filePath, password);
-    } else if (mode === 'hide') {
-      res = await vaultManager.hideItem(filePath);
-    } else if (mode === 'lock_hide') {
-      res = await vaultManager.lockAndHideItem(filePath, password);
-    } else {
-      throw new Error('وضع غير معروف: ' + mode);
+  ipcMain.handle('vault:action', async (event, { mode, filePath, password, opId }) => {
+    vaultManager.touchActivity();
+    const op = vaultManager.createOperation(`action:${mode}`);
+    const targetOpId = opId || op.opId;
+    const emitProgress = (progress) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('vault:progress', { opId: targetOpId, action: mode, ...progress });
+      }
+    };
+    try {
+      let res;
+      if (mode === 'lock') {
+        res = await vaultManager.lockItem(filePath, { password, signal: op.signal, onProgress: emitProgress });
+      } else if (mode === 'hide') {
+        res = await vaultManager.hideItem(filePath);
+      } else if (mode === 'lock_hide') {
+        res = await vaultManager.lockAndHideItem(filePath, { password, signal: op.signal, onProgress: emitProgress });
+      } else {
+        throw new Error('وضع غير معروف: ' + mode);
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('vault:updated');
+      }
+      return { success: true, item: res, opId: targetOpId };
+    } finally {
+      vaultManager.finishOperation(op.opId);
+      vaultManager.touchActivity();
     }
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('vault:updated');
-    }
-    return { success: true, item: res };
   });
 
   ipcMain.handle('vault:restore', async (event, { id, password }) => {
-    const res = await vaultManager.restoreItem(id, password);
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('vault:updated');
+    vaultManager.touchActivity();
+    const op = vaultManager.createOperation(`restore:${id}`);
+    const emitProgress = (progress) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('vault:progress', { opId: op.opId, action: 'restore', ...progress });
+      }
+    };
+    try {
+      const res = await vaultManager.restoreItem(id, { password, signal: op.signal, onProgress: emitProgress });
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('vault:updated');
+      }
+      return res;
+    } finally {
+      vaultManager.finishOperation(op.opId);
+      vaultManager.touchActivity();
     }
-    return res;
   });
 
   ipcMain.handle('vault:launch-item', async (event, { id, password }) => {
@@ -2904,10 +2993,14 @@ app.on('before-quit', (event) => {
     vaultManager.relockAllTempEntries()
       .catch(() => {})
       .finally(() => {
+        try { vaultManager.lockVault(); } catch (_) {}
         vaultRelockSettled = true;
         app.quit();
       });
     return;
+  }
+  if (_vaultLoaded) {
+    try { vaultManager.lockVault(); } catch (_) {}
   }
   if (trayManager && trayManager.destroy) {
     try { trayManager.destroy(); } catch (_) {}

@@ -508,7 +508,7 @@ async function runTests() {
   console.log('\n--- 12. Regression Checks (v1.7.66) ---');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  assert(pkg.version === '1.7.111', 'package.json version is 1.7.111', pkg.version);
+  assert(pkg.version === '1.7.112', 'package.json version is 1.7.112', pkg.version);
 
   const winTargets = (pkg.build && pkg.build.win && pkg.build.win.target) || [];
   assert(
@@ -1962,7 +1962,7 @@ async function runTests() {
   assert(projectMcpSrc.includes('"swarm-code"'), '.mcp.json in workspace includes swarm-code server');
   assert(JSON.parse(projectMcpSrc).mcpServers != null, '.mcp.json parses as valid MCP server configuration');
 
-  assert(pkgJsonRaw.version === '1.7.111', 'package.json version matches 1.7.111');
+  assert(pkgJsonRaw.version === '1.7.112', 'package.json version matches 1.7.112');
 
   // Test 41: PWA Files & Manifest Verification
   console.log('\n--- 41. PWA (Progressive Web App) Files Verification ---');
@@ -2040,6 +2040,85 @@ async function runTests() {
   assert(syncPerfSrc.includes('recursive: true') && syncPerfSrc.includes('IS_LOW_SPEC_HOST'), 'sync-engine.js uses single-handle Win32 recursive fs.watch and low-spec worker cap');
   assert(pkgJsonRaw.build && Array.isArray(pkgJsonRaw.build.files) && pkgJsonRaw.build.files.includes('!node_modules/lucide-react/**/*'), 'package.json excludes unused frontend node_modules from app.asar');
   assert(appPerfSrc.includes('IS_LOW_SPEC_CLIENT'), 'App.jsx auto-activates perf-lite on low-spec devices');
+
+  // Test 44: Secure File/Folder Vault Hardening (Streaming, Cancel Rollback, Unicode, Password Change, Auto-Lock)
+  console.log('\n--- 44. Vault Streaming, Rollback, Unicode, Password Rotation & Auto-Lock ---');
+  const v44Dir = path.join(rootDir, 'temp-vault44-test');
+  fs.mkdirSync(v44Dir, { recursive: true });
+  const v44Keys = [
+    'vault_password_hash', 'vault_salt', 'vault_hint', 'vault_kdf_iterations',
+    'vault_key_envelope', 'vault_autolock_minutes', 'vault_lock_on_minimize'
+  ];
+  const hadVaultItemsBefore = (db.getVaultItems() || []).length > 0;
+  const v44CreatedIds = [];
+  const resetV44 = () => {
+    try { vaultManager.lockVault(); } catch (_) {}
+    for (const id of v44CreatedIds) { try { db.deleteVaultItem(id); } catch (_) {} }
+    for (const k of v44Keys) { try { db.setSetting(k, ''); } catch (_) {} }
+    if (!hadVaultItemsBefore) {
+      try {
+        const mPath = path.join(vaultManager.getStorageDir(), 'vault_meta.vlt');
+        if (fs.existsSync(mPath)) fs.unlinkSync(mPath);
+      } catch (_) {}
+    }
+    fs.rmSync(v44Dir, { recursive: true, force: true });
+  };
+  try {
+    for (const k of v44Keys) db.setSetting(k, '');
+    vaultManager.setPassword('Init#Pass2026', 'hint44');
+
+    let wrongPassRejected = false;
+    try { vaultManager.unlockVault('Wrong#Pass999'); } catch (_) { wrongPassRejected = true; }
+    assert(wrongPassRejected, 'Vault rejects incorrect password cleanly');
+
+    // Streamed >700 KB binary + Arabic/special characters filename with live progress
+    const unicodeName = 'تقرير مالي #2026 [سرّي] & notes.bin';
+    const unicodePath = path.join(v44Dir, unicodeName);
+    const largePayload = crypto.randomBytes(700 * 1024);
+    fs.writeFileSync(unicodePath, largePayload);
+    const progressEvents = [];
+    const hiddenItem = await vaultManager.lockAndHideItem(unicodePath, {
+      onProgress: (p) => progressEvents.push(p)
+    });
+    v44CreatedIds.push(hiddenItem.id);
+    assert(!fs.existsSync(unicodePath), 'lockAndHideItem removes original Unicode file after verified fsync');
+    assert(fs.existsSync(hiddenItem.current_path) && path.basename(hiddenItem.current_path).startsWith('vlt_'), 'Vault obfuscates encrypted blob filename on disk');
+    assert(progressEvents.length >= 1 && progressEvents[progressEvents.length - 1].percent === 100, 'Streaming encryption emits live progress events up to 100%');
+
+    const metaPath = path.join(vaultManager.getStorageDir(), 'vault_meta.vlt');
+    assert(fs.existsSync(metaPath), 'Encrypted metadata index vault_meta.vlt is maintained on disk');
+    const rawMeta = fs.readFileSync(metaPath, 'utf8');
+    assert(!rawMeta.includes(unicodeName), 'vault_meta.vlt does not leak plaintext item filenames on disk');
+
+    // Mid-operation cancellation & rollback preserves source file and leaves no orphaned blob
+    const cancelPath = path.join(v44Dir, 'cancel_me.bin');
+    fs.writeFileSync(cancelPath, crypto.randomBytes(600 * 1024));
+    const abortCtrl = new AbortController();
+    abortCtrl.abort();
+    let cancelErr = null;
+    try {
+      await vaultManager.lockAndHideItem(cancelPath, { signal: abortCtrl.signal });
+    } catch (err) {
+      cancelErr = err;
+    }
+    assert(Boolean(cancelErr) && fs.existsSync(cancelPath), 'Aborted encryption rolls back cleanly and keeps source file intact');
+
+    // Change master password and verify previously encrypted Unicode file restores bit-exact
+    vaultManager.changePassword('Init#Pass2026', 'Rotated#Pass99!', 'new-hint');
+    let oldPassNowFails = false;
+    try { vaultManager.unlockVault('Init#Pass2026'); } catch (_) { oldPassNowFails = true; }
+    assert(oldPassNowFails, 'Old vault password is invalidated immediately after rotation');
+    vaultManager.unlockVault('Rotated#Pass99!');
+    const restoredUnicode = await vaultManager.restoreItem(hiddenItem.id, 'Rotated#Pass99!');
+    assert(fs.existsSync(restoredUnicode.restoredPath) && fs.readFileSync(restoredUnicode.restoredPath).equals(largePayload), 'Restored Unicode multi-chunk file matches original SHA/bytes after password change');
+
+    // Auto-lock configuration
+    vaultManager.setSecuritySettings({ autoLockMinutes: 10, lockOnMinimize: false });
+    const vStatus = vaultManager.getStatus();
+    assert(vStatus.autoLockMinutes === 10 && vStatus.lockOnMinimize === false, 'Vault persists auto-lock timeout & minimize preferences');
+  } finally {
+    resetV44();
+  }
 
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);

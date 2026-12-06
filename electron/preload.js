@@ -138,6 +138,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   deleteVaultItem: (id) => ipcRenderer.invoke('vault:delete', { id }),
   getVaultPreview: (id, password) => ipcRenderer.invoke('vault:preview', { id, password }),
   selectVaultFilesDialog: (options) => ipcRenderer.invoke('vault:select-files-dialog', options),
+  cancelVaultAction: (opId) => ipcRenderer.invoke('vault:cancel', opId),
+  setVaultSecuritySettings: (settings) => ipcRenderer.invoke('vault:set-security-settings', settings),
+  touchVaultActivity: () => ipcRenderer.invoke('vault:touch-activity'),
   vaultGetUnlockFileInfo: (filePath) => ipcRenderer.invoke('vault:get-unlock-file-info', filePath),
   vaultUnlockAndLaunch: (filePath, password, launch) => ipcRenderer.invoke('vault:unlock-and-launch', { filePath, password, launch }),
   vaultCloseUnlockDialog: () => ipcRenderer.invoke('vault:close-unlock-dialog'),
@@ -145,6 +148,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const subscription = (event, data) => callback(data);
     ipcRenderer.on('vault:updated', subscription);
     return () => ipcRenderer.removeListener('vault:updated', subscription);
+  },
+  onVaultProgress: (callback) => {
+    const subscription = (event, data) => callback(data);
+    ipcRenderer.on('vault:progress', subscription);
+    return () => ipcRenderer.removeListener('vault:progress', subscription);
+  },
+  onVaultLocked: (callback) => {
+    const subscription = (event, data) => callback(data);
+    ipcRenderer.on('vault:locked', subscription);
+    return () => ipcRenderer.removeListener('vault:locked', subscription);
   },
   onVaultNavigate: (callback) => {
     const subscription = (event, data) => callback(data);
