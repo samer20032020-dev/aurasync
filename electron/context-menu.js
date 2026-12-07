@@ -64,12 +64,26 @@ class ContextMenuManager {
   isRegistered() {
     if (process.platform !== 'win32') return false;
     try {
-      const out = execFileSync(
+      const rootOut = execFileSync(
         'reg',
         ['query', 'HKCU\\Software\\Classes\\*\\shell\\AuraSyncVault'],
         { encoding: 'utf8', windowsHide: true }
       );
-      return Boolean(out && out.includes('AuraSyncVault'));
+      const lockOut = execFileSync(
+        'reg',
+        ['query', 'HKCU\\Software\\Classes\\*\\shell\\AuraSyncVault\\shell\\2_VaultLock'],
+        { encoding: 'utf8', windowsHide: true }
+      );
+      const hideOut = execFileSync(
+        'reg',
+        ['query', 'HKCU\\Software\\Classes\\*\\shell\\AuraSyncVault\\shell\\3_VaultHide'],
+        { encoding: 'utf8', windowsHide: true }
+      );
+      return Boolean(
+        rootOut && rootOut.includes('AuraSyncVault') &&
+        lockOut && lockOut.includes('2_VaultLock') &&
+        hideOut && hideOut.includes('3_VaultHide')
+      );
     } catch (_) {
       return false;
     }
@@ -84,6 +98,47 @@ class ContextMenuManager {
     };
   }
 
+  buildShellMenuBlock(baseKey, targetToken, escExe, escIcon, labels) {
+    return `[${baseKey}]
+"MUIVerb"="AuraSync ☁️"
+"SubCommands"=""
+"Icon"="${escIcon}"
+
+[${baseKey}\\shell\\1_Sync]
+"MUIVerb"="${labels.sync}"
+"Icon"="${escIcon}"
+
+[${baseKey}\\shell\\1_Sync\\command]
+@="\\"${escExe}\\" --sync \\"${targetToken}\\""
+
+[${baseKey}\\shell\\2_VaultLock]
+"MUIVerb"="${labels.lock}"
+"Icon"="${escIcon}"
+
+[${baseKey}\\shell\\2_VaultLock\\command]
+@="\\"${escExe}\\" --vault-lock \\"${targetToken}\\""
+
+[${baseKey}\\shell\\3_VaultHide]
+"MUIVerb"="${labels.hide}"
+"Icon"="${escIcon}"
+
+[${baseKey}\\shell\\3_VaultHide\\command]
+@="\\"${escExe}\\" --vault-hide \\"${targetToken}\\""
+
+[${baseKey}\\shell\\4_VaultLockHide]
+"MUIVerb"="${labels.lockHide}"
+"Icon"="${escIcon}"
+
+[${baseKey}\\shell\\4_VaultLockHide\\command]
+@="\\"${escExe}\\" --vault-lock-hide \\"${targetToken}\\""
+
+[${baseKey}\\shell\\5_DeleteBoth]
+"MUIVerb"="${labels.deleteBoth}"
+
+[${baseKey}\\shell\\5_DeleteBoth\\command]
+@="\\"${escExe}\\" --delete-both \\"${targetToken}\\""`;
+  }
+
   async register() {
     if (process.platform !== 'win32') return { success: false, error: 'Not Windows' };
 
@@ -93,58 +148,57 @@ class ContextMenuManager {
     const escExe = exePath.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     const escIcon = iconPath.replace(/\\/g, '\\\\');
 
+    const fileBlock = this.buildShellMenuBlock(
+      'HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\AuraSyncVault',
+      '%1',
+      escExe,
+      escIcon,
+      {
+        sync: '☁️ مزامنة سريعة مع السحابة',
+        lock: '🔒 قفل وتشفير الملف في الخزنة',
+        hide: '👁️ إخفاء الملف في الخزنة',
+        lockHide: '🛡️ قفل وإخفاء نهائي (الحماية القصوى)',
+        deleteBoth: '🗑️ حذف نهائي (من الجهاز والسحابة معاً)'
+      }
+    );
+
+    const dirBlock = this.buildShellMenuBlock(
+      'HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\AuraSyncVault',
+      '%1',
+      escExe,
+      escIcon,
+      {
+        sync: '☁️ مزامنة المجلد مع AuraSync',
+        lock: '🔒 قفل وتشفير المجلد في الخزنة',
+        hide: '👁️ إخفاء المجلد في الخزنة',
+        lockHide: '🛡️ قفل وإخفاء المجلد نهائياً (الحماية القصوى)',
+        deleteBoth: '🗑️ حذف نهائي (من الجهاز والسحابة معاً)'
+      }
+    );
+
+    const bgBlock = this.buildShellMenuBlock(
+      'HKEY_CURRENT_USER\\Software\\Classes\\Directory\\Background\\shell\\AuraSyncVault',
+      '%V',
+      escExe,
+      escIcon,
+      {
+        sync: '☁️ مزامنة هذا المجلد مع AuraSync',
+        lock: '🔒 قفل وتشفير هذا المجلد',
+        hide: '👁️ إخفاء هذا المجلد في الخزنة',
+        lockHide: '🛡️ قفل وإخفاء هذا المجلد نهائياً',
+        deleteBoth: '🗑️ حذف نهائي لهذا المجلد (من الجهاز والسحابة معاً)'
+      }
+    );
+
+    this.cleanLegacyVaultKeys();
+
     const regContent = `Windows Registry Editor Version 5.00
 
-[HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\AuraSyncVault]
-"MUIVerb"="AuraSync ☁️"
-"SubCommands"=""
-"Icon"="${escIcon}"
+${fileBlock}
 
-[HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\AuraSyncVault\\shell\\1_Sync]
-"MUIVerb"="☁️ مزامنة سريعة مع السحابة"
+${dirBlock}
 
-[HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\AuraSyncVault\\shell\\1_Sync\\command]
-@="\\"${escExe}\\" --sync \\"%1\\""
-
-[HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\AuraSyncVault\\shell\\2_DeleteBoth]
-"MUIVerb"="🗑️ حذف نهائي (من الجهاز والسحابة معاً)"
-
-[HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\AuraSyncVault\\shell\\2_DeleteBoth\\command]
-@="\\"${escExe}\\" --delete-both \\"%1\\""
-
-[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\AuraSyncVault]
-"MUIVerb"="AuraSync ☁️"
-"SubCommands"=""
-"Icon"="${escIcon}"
-
-[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\AuraSyncVault\\shell\\1_Sync]
-"MUIVerb"="☁️ مزامنة المجلد مع AuraSync"
-
-[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\AuraSyncVault\\shell\\1_Sync\\command]
-@="\\"${escExe}\\" --sync \\"%1\\""
-
-[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\AuraSyncVault\\shell\\2_DeleteBoth]
-"MUIVerb"="🗑️ حذف نهائي (من الجهاز والسحابة معاً)"
-
-[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\AuraSyncVault\\shell\\2_DeleteBoth\\command]
-@="\\"${escExe}\\" --delete-both \\"%1\\""
-
-[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\Background\\shell\\AuraSyncVault]
-"MUIVerb"="AuraSync ☁️"
-"SubCommands"=""
-"Icon"="${escIcon}"
-
-[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\Background\\shell\\AuraSyncVault\\shell\\1_Sync]
-"MUIVerb"="☁️ مزامنة هذا المجلد مع AuraSync"
-
-[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\Background\\shell\\AuraSyncVault\\shell\\1_Sync\\command]
-@="\\"${escExe}\\" --sync \\"%V\\""
-
-[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\Background\\shell\\AuraSyncVault\\shell\\2_DeleteBoth]
-"MUIVerb"="🗑️ حذف نهائي لهذا المجلد (من الجهاز والسحابة معاً)"
-
-[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\Background\\shell\\AuraSyncVault\\shell\\2_DeleteBoth\\command]
-@="\\"${escExe}\\" --delete-both \\"%V\\""
+${bgBlock}
 
 [HKEY_CURRENT_USER\\Software\\Classes\\.aura]
 @="AuraSync.VaultFile"
@@ -225,6 +279,10 @@ Add-Type -TypeDefinition $code -ErrorAction SilentlyContinue
     } catch (_) {}
 
     try {
+      execFileSync('reg', ['delete', 'HKCU\\Software\\Classes\\Directory\\Background\\shell\\AuraSyncVault', '/f'], { windowsHide: true });
+    } catch (_) {}
+
+    try {
       execFileSync('reg', ['delete', 'HKCU\\Software\\Classes\\.aura', '/f'], { windowsHide: true });
     } catch (_) {}
 
@@ -239,7 +297,7 @@ Add-Type -TypeDefinition $code -ErrorAction SilentlyContinue
 
   cleanLegacyVaultKeys() {
     if (process.platform !== 'win32') return;
-    const legacySubKeys = ['1' + '_Lock', '2' + '_Hide', '3' + '_LockHide', '2' + '_Lock', '4' + '_Hide'];
+    const legacySubKeys = ['1' + '_Lock', '2' + '_Hide', '3' + '_LockHide', '2' + '_Lock', '4' + '_Hide', '2_DeleteBoth'];
     const roots = [
       'HKCU\\Software\\Classes\\*\\shell\\AuraSyncVault\\shell',
       'HKCU\\Software\\Classes\\Directory\\shell\\AuraSyncVault\\shell',

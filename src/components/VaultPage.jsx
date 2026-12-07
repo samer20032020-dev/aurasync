@@ -74,6 +74,8 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
   const [actionProcessing, setActionProcessing] = useState(false);
   const [vaultProgress, setVaultProgress] = useState(null);
   const [cancellingOp, setCancellingOp] = useState(false);
+  const [pendingCliTarget, setPendingCliTarget] = useState(null);
+  const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
 
   // Preview Modal
   const [previewItem, setPreviewItem] = useState(null);
@@ -253,6 +255,11 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
         const vaultItems = await window.electronAPI.getVaultItems();
         setItems(vaultItems || []);
       }
+      if (window.electronAPI.getContextMenuStatus) {
+        window.electronAPI.getContextMenuStatus().then((cm) => {
+          if (cm) setContextMenuEnabled(Boolean(cm.enabled));
+        }).catch(() => {});
+      }
     } catch (e) {
       console.error('Failed to load vault status:', e);
     } finally {
@@ -335,15 +342,30 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
     return () => clearInterval(scanInterval);
   }, [activeVaultTab, browserGuardStatus.enabled]);
 
-  // Handle incoming CLI actions / navigation requests
+  // Handle incoming CLI actions / navigation requests (defer modal until vault is unlocked)
   useEffect(() => {
     if (initialTarget) {
       setActiveVaultTab('file_vault');
-      setSelectedPaths([initialTarget]);
-      if (initialAction) setSelectedMode(initialAction);
-      setIsAddModalOpen(true);
+      if (status.hasPassword && status.isUnlocked) {
+        setSelectedPaths([initialTarget]);
+        if (initialAction) setSelectedMode(initialAction);
+        setIsAddModalOpen(true);
+        setPendingCliTarget(null);
+      } else {
+        setPendingCliTarget({ path: initialTarget, mode: initialAction || 'lock_hide' });
+      }
     }
   }, [initialTarget, initialAction]);
+
+  useEffect(() => {
+    if (pendingCliTarget && status.hasPassword && status.isUnlocked) {
+      setActiveVaultTab('file_vault');
+      setSelectedPaths([pendingCliTarget.path]);
+      if (pendingCliTarget.mode) setSelectedMode(pendingCliTarget.mode);
+      setIsAddModalOpen(true);
+      setPendingCliTarget(null);
+    }
+  }, [pendingCliTarget, status.hasPassword, status.isUnlocked]);
 
   // Handle Setup Master Password
   const handleSetPassword = async (e) => {
@@ -1434,6 +1456,29 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
                   className="rounded accent-indigo-500 cursor-pointer"
                 />
                 <span>{isRtl ? 'قفل عند التصغير' : 'Lock on minimize'}</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-[11px] dim cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={contextMenuEnabled}
+                  onChange={async (e) => {
+                    const next = e.target.checked;
+                    setContextMenuEnabled(next);
+                    try {
+                      await window.electronAPI?.toggleContextMenu?.(next);
+                      if (onShowToast) {
+                        onShowToast(
+                          next ? 'تم تفعيل خيارات القفل والإخفاء في قائمة كليك يمين ويندوز 🖱️' : 'تم تعطيل قائمة كليك يمين في ويندوز',
+                          'info'
+                        );
+                      }
+                    } catch (err) {
+                      if (onShowToast) onShowToast(err.message, 'error');
+                    }
+                  }}
+                  className="rounded accent-sky-500 cursor-pointer"
+                />
+                <span>{isRtl ? 'قائمة كليك يمين ويندوز' : 'Explorer Right-Click'}</span>
               </label>
             </div>
           </div>

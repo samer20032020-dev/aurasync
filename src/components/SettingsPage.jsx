@@ -217,7 +217,7 @@ export default function SettingsPage({
   providers = [],
   folders = [],
   showToast,
-  appVersion = '1.7.112',
+  appVersion = '1.7.113',
   updateInfo = null,
   isDownloadingUpdate = false,
   updateProgress = null,
@@ -1234,7 +1234,7 @@ export default function SettingsPage({
                       قائمة النقر بالزر الأيمن في ويندوز (Windows Context Menu)
                     </span>
                     <span className="text-[10.5px] dim block mt-0.5">
-                      إضافة خيارات المزامنة الفورية والحذف المشترك مباشرة داخل مستعرض الملفات.
+                      إضافة خيارات قفل وإخفاء الملفات في الخزنة والمزامنة الفورية والحذف المشترك داخل مستعرض الملفات.
                     </span>
                   </div>
                   <Toggle

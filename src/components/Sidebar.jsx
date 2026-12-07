@@ -23,7 +23,7 @@ export default React.memo(function Sidebar({
   providers = [],
   stats,
   isSyncing,
-  version = '1.7.112',
+  version = '1.7.113',
   updateInfo = null,
   onOpenUpdate = null
 }) {

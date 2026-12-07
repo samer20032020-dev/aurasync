@@ -114,7 +114,18 @@ let mainWindow = null;
 let trayManager = null;
 let installerBusy = false; // true while files are being copied by the setup
 let firstWindowCreated = false;
+let pendingVaultNavigate = null;
 app.isQuitting = false;
+
+const sendVaultNavigate = (payload) => {
+  if (!payload) return;
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoadingMainFrame()) {
+    mainWindow.webContents.send('vault:navigate', payload);
+    pendingVaultNavigate = null;
+  } else {
+    pendingVaultNavigate = payload;
+  }
+};
 
 const logStartup = (msg) => {
   // Logs live in the app's private userData folder only — never next to the
@@ -649,14 +660,12 @@ async function handleCliArgs(argv) {
         const isUnlocked = vaultManager.isUnlocked();
 
         if (!hasPass) {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('vault:navigate', {
-              needSetup: true,
-              pendingAction: vaultMode,
-              targetPath: resolved,
-              fileName
-            });
-          }
+          sendVaultNavigate({
+            needSetup: true,
+            pendingAction: vaultMode,
+            targetPath: resolved,
+            fileName
+          });
           if (Notification.isSupported()) {
             new Notification({
               title: 'AuraSync — الخزنة السرية',
@@ -676,14 +685,24 @@ async function handleCliArgs(argv) {
           }
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('vault:updated');
-            mainWindow.webContents.send('vault:navigate', { activeTab: 'hidden' });
           }
+          sendVaultNavigate({ activeTab: 'hidden' });
         } else {
           if (isUnlocked) {
-            if (vaultMode === 'lock') {
-              await vaultManager.lockItem(resolved);
-            } else {
-              await vaultManager.lockAndHideItem(resolved);
+            const op = vaultManager.createOperation(`cli:${vaultMode}`);
+            const emitProgress = (progress) => {
+              if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send('vault:progress', { opId: op.opId, action: vaultMode, ...progress });
+              }
+            };
+            try {
+              if (vaultMode === 'lock') {
+                await vaultManager.lockItem(resolved, { signal: op.signal, onProgress: emitProgress });
+              } else {
+                await vaultManager.lockAndHideItem(resolved, { signal: op.signal, onProgress: emitProgress });
+              }
+            } finally {
+              vaultManager.finishOperation(op.opId);
             }
             if (Notification.isSupported()) {
               new Notification({
@@ -693,17 +712,15 @@ async function handleCliArgs(argv) {
             }
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.webContents.send('vault:updated');
-              mainWindow.webContents.send('vault:navigate', {});
             }
+            sendVaultNavigate({});
           } else {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('vault:navigate', {
-                needUnlock: true,
-                pendingAction: vaultMode,
-                targetPath: resolved,
-                fileName
-              });
-            }
+            sendVaultNavigate({
+              needUnlock: true,
+              pendingAction: vaultMode,
+              targetPath: resolved,
+              fileName
+            });
             if (Notification.isSupported()) {
               new Notification({
                 title: 'AuraSync — الخزنة السرية',
@@ -773,7 +790,18 @@ function createWindow() {
   };
 
   enforceZoomLock();
-  mainWindow.webContents.on('did-finish-load', enforceZoomLock);
+  mainWindow.webContents.on('did-finish-load', () => {
+    enforceZoomLock();
+    if (pendingVaultNavigate) {
+      const payload = pendingVaultNavigate;
+      pendingVaultNavigate = null;
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('vault:navigate', payload);
+        }
+      }, 350);
+    }
+  });
   mainWindow.webContents.on('dom-ready', enforceZoomLock);
   mainWindow.webContents.on('zoom-changed', (event) => {
     if (event && event.preventDefault) event.preventDefault();
@@ -940,7 +968,7 @@ function setupIpcHandlers() {
       try {
         return require('../package.json').version;
       } catch (__) {
-        return '1.7.112';
+        return '1.7.113';
       }
     }
   });
@@ -2916,11 +2944,11 @@ app.whenReady().then(async () => {
   // Handle CLI / Windows Explorer arguments (Vault actions or folder sync)
   handleCliArgs(process.argv);
 
-  // Clean legacy vault keys once in background and ensure saved context menu preference without loading contextMenu when unused
+  // Ensure Windows Explorer right-click menu (Sync + Lock + Hide + Delete) stays registered unless user opted out
   setTimeout(() => {
     try {
       const cleaned = db.getSetting('legacy_vault_keys_cleaned', 'false') === 'true';
-      const ctxEnabled = db.getSetting('context_menu_enabled', 'false') === 'true';
+      const ctxEnabled = db.getSetting('context_menu_enabled', 'true') !== 'false';
       if (!cleaned) {
         contextMenu.cleanLegacyVaultKeys();
         db.setSetting('legacy_vault_keys_cleaned', 'true');

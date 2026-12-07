@@ -508,7 +508,7 @@ async function runTests() {
   console.log('\n--- 12. Regression Checks (v1.7.66) ---');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  assert(pkg.version === '1.7.112', 'package.json version is 1.7.112', pkg.version);
+  assert(pkg.version === '1.7.113', 'package.json version is 1.7.113', pkg.version);
 
   const winTargets = (pkg.build && pkg.build.win && pkg.build.win.target) || [];
   assert(
@@ -993,15 +993,15 @@ async function runTests() {
   const contextMenuSrc = fs.readFileSync(path.join(rootDir, 'electron', 'context-menu.js'), 'utf8');
   assert(
     contextMenuSrc.includes('cleanLegacyVaultKeys'),
-    'Context menu manager implements complete cleanup of legacy vault and lock keys'
+    'Context menu manager cleans obsolete legacy vault subkeys'
   );
   assert(
-    !contextMenuSrc.includes('1_Lock') && !contextMenuSrc.includes('2_Hide') && !contextMenuSrc.includes('3_LockHide'),
-    'Context menu is clean and has hidden/removed all file locking and vault encryption actions'
+    contextMenuSrc.includes('2_VaultLock') && contextMenuSrc.includes('3_VaultHide') && contextMenuSrc.includes('4_VaultLockHide'),
+    'Explorer right-click context menu exposes Vault Lock, Hide, and Lock & Hide actions'
   );
   assert(
-    contextMenuSrc.includes('AuraSync') && contextMenuSrc.includes('refreshShellIcons'),
-    'Explorer context menu is sanitized for clean cloud sync actions without vault'
+    contextMenuSrc.includes('--vault-lock') && contextMenuSrc.includes('--vault-hide') && contextMenuSrc.includes('--vault-lock-hide') && contextMenuSrc.includes('refreshShellIcons'),
+    'Explorer right-click context menu dispatches CLI vault actions and refreshes shell icons'
   );
   const unlockHtml = path.join(rootDir, 'electron', 'unlock-dialog.html');
   const unlockHtmlSrc = fs.existsSync(unlockHtml) ? fs.readFileSync(unlockHtml, 'utf8') : '';
@@ -1782,21 +1782,25 @@ async function runTests() {
     'SettingsPage preview swatches reflect pure pitch black and rich sapphire navy'
   );
 
-  // Test: Windows Context Menu Vault/Lock Sanitization (v1.7.89)
-  console.log('\n--- 33. Windows Context Menu Vault/Lock Sanitization (v1.7.89) ---');
+  // Test: Windows Context Menu Vault Lock & Hide Integration
+  console.log('\n--- 33. Windows Explorer Right-Click Lock & Hide Integration ---');
   const cmSrc = fs.readFileSync(path.join(rootDir, 'electron', 'context-menu.js'), 'utf8');
   assert(
-    !cmSrc.includes('الخزنة والحماية') && !cmSrc.includes('قفل الملف') && !cmSrc.includes('إخفاء في الخزنة'),
-    'Context menu is completely purged of all vault, file lock, and encryption references'
+    cmSrc.includes('buildShellMenuBlock') &&
+    cmSrc.includes('--vault-lock') &&
+    cmSrc.includes('--vault-hide') &&
+    cmSrc.includes('--vault-lock-hide') &&
+    cmSrc.includes('5_DeleteBoth'),
+    'Context menu registers Lock, Hide, Lock & Hide, Sync, and Delete across files and directories'
   );
   assert(
-    cmSrc.includes('cleanLegacyVaultKeys'),
-    'Context menu manager implements automatic cleanup of legacy vault registry keys'
+    cmSrc.includes('cleanLegacyVaultKeys') && cmSrc.includes('HKCU\\\\Software\\\\Classes\\\\Directory\\\\Background\\\\shell\\\\AuraSyncVault'),
+    'Context menu cleans obsolete subkeys and removes Directory Background keys cleanly on unregister'
   );
   const mainSrc33 = fs.readFileSync(path.join(rootDir, 'electron', 'main.js'), 'utf8');
   assert(
-    mainSrc33.includes('contextMenu.cleanLegacyVaultKeys()'),
-    'electron/main.js invokes cleanLegacyVaultKeys upon startup'
+    mainSrc33.includes('contextMenu.cleanLegacyVaultKeys()') && mainSrc33.includes('sendVaultNavigate'),
+    'electron/main.js cleans obsolete subkeys and buffers cold-start vault CLI navigation'
   );
 
   // Test: Permanent desktop.ini & System Junk Filtering (v1.7.90)
@@ -1962,7 +1966,7 @@ async function runTests() {
   assert(projectMcpSrc.includes('"swarm-code"'), '.mcp.json in workspace includes swarm-code server');
   assert(JSON.parse(projectMcpSrc).mcpServers != null, '.mcp.json parses as valid MCP server configuration');
 
-  assert(pkgJsonRaw.version === '1.7.112', 'package.json version matches 1.7.112');
+  assert(pkgJsonRaw.version === '1.7.113', 'package.json version matches 1.7.113');
 
   // Test 41: PWA Files & Manifest Verification
   console.log('\n--- 41. PWA (Progressive Web App) Files Verification ---');
