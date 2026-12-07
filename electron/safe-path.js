@@ -72,4 +72,105 @@ function prepareSafeOutputPath(rootDir, relativePath) {
   return outputPath;
 }
 
-module.exports = { validateRelativePath, resolveWithin, prepareSafeOutputPath };
+/**
+ * Parse AuraSync CLI arguments safely even when Chromium injects internal flags
+ * (e.g. `--allow-file-access-from-files`, `--disable-gpu`) between action flags
+ * and Windows Explorer `%1` target paths on single-instance relaunches.
+ */
+function parseCliArgs(argv, opts = {}) {
+  const result = {
+    vaultMode: null,
+    targetFile: null,
+    openAuraFile: null,
+    restoreAuraFile: null,
+    deleteBothFile: null,
+    explicitAction: null,
+    syncRequested: false,
+    positionalPaths: []
+  };
+  if (!Array.isArray(argv) || argv.length === 0) return result;
+
+  const ignoreSet = new Set();
+  for (const p of [opts.appPath, opts.cwdPath, opts.execPath]) {
+    if (typeof p === 'string' && p.trim()) {
+      try { ignoreSet.add(path.resolve(p)); } catch (_) {}
+    }
+  }
+
+  for (let i = 1; i < argv.length; i++) {
+    const raw = argv[i];
+    if (typeof raw !== 'string') continue;
+    const arg = raw.trim().replace(/^"+|"+$/g, '');
+    if (!arg) continue;
+
+    if (arg.startsWith('--vault-open=')) {
+      result.openAuraFile = arg.slice('--vault-open='.length).trim();
+      result.explicitAction = 'open';
+    } else if (arg === '--vault-open') {
+      result.explicitAction = 'open';
+    } else if (arg.startsWith('--vault-restore=')) {
+      result.restoreAuraFile = arg.slice('--vault-restore='.length).trim();
+      result.explicitAction = 'restore';
+    } else if (arg === '--vault-restore') {
+      result.explicitAction = 'restore';
+    } else if (arg.startsWith('--delete-both=')) {
+      result.deleteBothFile = arg.slice('--delete-both='.length).trim();
+      result.explicitAction = 'delete_both';
+    } else if (arg === '--delete-both') {
+      result.explicitAction = 'delete_both';
+    } else if (arg.startsWith('--vault-action=')) {
+      result.vaultMode = arg.slice('--vault-action='.length).trim();
+      result.explicitAction = 'vault';
+    } else if (arg.startsWith('--vault-lock=')) {
+      result.vaultMode = 'lock';
+      result.targetFile = arg.slice('--vault-lock='.length).trim();
+      result.explicitAction = 'vault';
+    } else if (arg === '--vault-lock') {
+      result.vaultMode = 'lock';
+      result.explicitAction = 'vault';
+    } else if (arg.startsWith('--vault-hide=')) {
+      result.vaultMode = 'hide';
+      result.targetFile = arg.slice('--vault-hide='.length).trim();
+      result.explicitAction = 'vault';
+    } else if (arg === '--vault-hide') {
+      result.vaultMode = 'hide';
+      result.explicitAction = 'vault';
+    } else if (arg.startsWith('--vault-lock-hide=')) {
+      result.vaultMode = 'lock_hide';
+      result.targetFile = arg.slice('--vault-lock-hide='.length).trim();
+      result.explicitAction = 'vault';
+    } else if (arg === '--vault-lock-hide') {
+      result.vaultMode = 'lock_hide';
+      result.explicitAction = 'vault';
+    } else if (arg === '--sync') {
+      result.syncRequested = true;
+    } else if (!arg.startsWith('-')) {
+      if (arg === '.' || arg === '..') continue;
+      let resolved;
+      try { resolved = path.resolve(arg); } catch (_) { continue; }
+      if (ignoreSet.has(resolved)) continue;
+      result.positionalPaths.push(arg);
+    }
+  }
+
+  const firstPath = result.positionalPaths[0] || null;
+  if (result.explicitAction === 'open' && !result.openAuraFile) {
+    result.openAuraFile = result.positionalPaths.find((p) => p.toLowerCase().endsWith('.aura')) || firstPath;
+  } else if (result.explicitAction === 'restore' && !result.restoreAuraFile) {
+    result.restoreAuraFile = result.positionalPaths.find((p) => p.toLowerCase().endsWith('.aura')) || firstPath;
+  } else if (result.explicitAction === 'delete_both' && !result.deleteBothFile) {
+    result.deleteBothFile = firstPath;
+  } else if (result.explicitAction === 'vault' && !result.targetFile) {
+    result.targetFile = firstPath;
+  } else if (!result.explicitAction && !result.syncRequested) {
+    const auraCandidate = result.positionalPaths.find((p) => p.toLowerCase().endsWith('.aura'));
+    if (auraCandidate) {
+      result.openAuraFile = auraCandidate;
+      result.explicitAction = 'open';
+    }
+  }
+
+  return result;
+}
+
+module.exports = { validateRelativePath, resolveWithin, prepareSafeOutputPath, parseCliArgs };

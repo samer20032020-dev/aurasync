@@ -178,7 +178,7 @@ function DesktopAppShell({ onEnterMobileMode }) {
   const [newFolderName, setNewFolderName] = useState('');
   const [folderDeleteModal, setFolderDeleteModal] = useState(null);
   const [isMaximized, setIsMaximized] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.7.113');
+  const [appVersion, setAppVersion] = useState('1.7.114');
   const [uploadSpeed, setUploadSpeed] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
   const [remoteFolders, setRemoteFolders] = useState([]);
@@ -1102,6 +1102,7 @@ function DesktopAppShell({ onEnterMobileMode }) {
                 key={activePage}
                 initialAction={vaultNavParams?.pendingAction}
                 initialTarget={vaultNavParams?.targetPath}
+                navRequest={vaultNavParams}
                 onShowToast={showToast}
               />
             )}

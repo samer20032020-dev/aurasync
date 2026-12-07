@@ -508,7 +508,7 @@ async function runTests() {
   console.log('\n--- 12. Regression Checks (v1.7.66) ---');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  assert(pkg.version === '1.7.113', 'package.json version is 1.7.113', pkg.version);
+  assert(pkg.version === '1.7.114', 'package.json version is 1.7.114', pkg.version);
 
   const winTargets = (pkg.build && pkg.build.win && pkg.build.win.target) || [];
   assert(
@@ -1084,8 +1084,9 @@ async function runTests() {
     syncEngineLatestSrc.includes('deleteFileBoth'),
     'SyncEngine implements deleteFileBoth for simultaneous local and cloud deletion'
   );
+  const safePathSrc14 = fs.readFileSync(path.join(rootDir, 'electron', 'safe-path.js'), 'utf8');
   assert(
-    mainSrc.includes("'files:delete-both'") && mainSrc.includes('--delete-both'),
+    mainSrc.includes("'files:delete-both'") && mainSrc.includes('deleteBothFile') && safePathSrc14.includes('--delete-both'),
     'Main process handles files:delete-both IPC and --delete-both CLI parameter'
   );
   const updatedPreload = fs.readFileSync(path.join(rootDir, 'electron', 'preload.js'), 'utf8');
@@ -1799,8 +1800,28 @@ async function runTests() {
   );
   const mainSrc33 = fs.readFileSync(path.join(rootDir, 'electron', 'main.js'), 'utf8');
   assert(
-    mainSrc33.includes('contextMenu.cleanLegacyVaultKeys()') && mainSrc33.includes('sendVaultNavigate'),
-    'electron/main.js cleans obsolete subkeys and buffers cold-start vault CLI navigation'
+    mainSrc33.includes('contextMenu.cleanLegacyVaultKeys()') && mainSrc33.includes('sendVaultNavigate') && mainSrc33.includes('parseCliArgs'),
+    'electron/main.js cleans obsolete subkeys, parses CLI args past Chromium flags, and buffers cold-start navigation'
+  );
+  const { parseCliArgs } = require('../electron/safe-path');
+  const injectedCmdLine = [
+    'C:\\Users\\samer\\AppData\\Local\\Programs\\AuraSync\\AuraSync.exe',
+    '--vault-hide',
+    '--allow-file-access-from-files',
+    '--disable-gpu',
+    '--v8-cache-options=code',
+    '--disable-features=HardwareMediaKeyHandling,MediaRouter',
+    'C:\\Users\\samer\\Documents\\Custom Office Templates'
+  ];
+  const parsedHideCli = parseCliArgs(injectedCmdLine);
+  assert(
+    parsedHideCli.vaultMode === 'hide' && parsedHideCli.targetFile === 'C:\\Users\\samer\\Documents\\Custom Office Templates' && parsedHideCli.explicitAction === 'vault',
+    'parseCliArgs resolves target folder even when Chromium injects flags after --vault-hide'
+  );
+  const parsedLockCli = parseCliArgs(['AuraSync.exe', '--vault-lock', '--disable-gpu', 'C:\\Docs\\Secret File.pdf']);
+  assert(
+    parsedLockCli.vaultMode === 'lock' && parsedLockCli.targetFile === 'C:\\Docs\\Secret File.pdf',
+    'parseCliArgs resolves target file for --vault-lock past injected Chromium flags'
   );
 
   // Test: Permanent desktop.ini & System Junk Filtering (v1.7.90)
@@ -1966,7 +1987,7 @@ async function runTests() {
   assert(projectMcpSrc.includes('"swarm-code"'), '.mcp.json in workspace includes swarm-code server');
   assert(JSON.parse(projectMcpSrc).mcpServers != null, '.mcp.json parses as valid MCP server configuration');
 
-  assert(pkgJsonRaw.version === '1.7.113', 'package.json version matches 1.7.113');
+  assert(pkgJsonRaw.version === '1.7.114', 'package.json version matches 1.7.114');
 
   // Test 41: PWA Files & Manifest Verification
   console.log('\n--- 41. PWA (Progressive Web App) Files Verification ---');

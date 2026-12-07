@@ -1,5 +1,6 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, Notification } = require('electron');
 const path = require('path');
+const { parseCliArgs } = require('./safe-path');
 const fs = require('fs');
 const os = require('os');
 
@@ -571,46 +572,13 @@ function showUnlockDialog(targetPath, launchAfter = true) {
 async function handleCliArgs(argv) {
   if (!Array.isArray(argv)) return;
 
-  let vaultMode = null;
-  let targetFile = null;
-  let openAuraFile = null;
-  let restoreAuraFile = null;
-  let deleteBothFile = null;
+  const parsed = parseCliArgs(argv, {
+    appPath: app.getAppPath(),
+    cwdPath: process.cwd(),
+    execPath: process.execPath
+  });
 
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (typeof arg !== 'string') continue;
-
-    if (arg.startsWith('--vault-open=')) {
-      openAuraFile = arg.replace('--vault-open=', '').trim();
-    } else if (arg === '--vault-open' && i + 1 < argv.length) {
-      openAuraFile = argv[i + 1];
-    } else if (arg.startsWith('--vault-restore=')) {
-      restoreAuraFile = arg.replace('--vault-restore=', '').trim();
-    } else if (arg === '--vault-restore' && i + 1 < argv.length) {
-      restoreAuraFile = argv[i + 1];
-    } else if (arg === '--delete-both' && i + 1 < argv.length) {
-      deleteBothFile = argv[i + 1];
-    } else if (arg.startsWith('--delete-both=')) {
-      deleteBothFile = arg.replace('--delete-both=', '').trim();
-    } else if (arg.toLowerCase().endsWith('.aura') && !arg.startsWith('-')) {
-      openAuraFile = arg;
-    } else if (arg.startsWith('--vault-action=')) {
-      vaultMode = arg.replace('--vault-action=', '').trim();
-      if (i + 1 < argv.length && !argv[i + 1].startsWith('-')) {
-        targetFile = argv[i + 1];
-      }
-    } else if (arg === '--vault-lock' && i + 1 < argv.length) {
-      vaultMode = 'lock';
-      targetFile = argv[i + 1];
-    } else if (arg === '--vault-hide' && i + 1 < argv.length) {
-      vaultMode = 'hide';
-      targetFile = argv[i + 1];
-    } else if (arg === '--vault-lock-hide' && i + 1 < argv.length) {
-      vaultMode = 'lock_hide';
-      targetFile = argv[i + 1];
-    }
-  }
+  const { vaultMode, targetFile, openAuraFile, restoreAuraFile, deleteBothFile, explicitAction } = parsed;
 
   if (openAuraFile) {
     showUnlockDialog(openAuraFile, true);
@@ -664,7 +632,8 @@ async function handleCliArgs(argv) {
             needSetup: true,
             pendingAction: vaultMode,
             targetPath: resolved,
-            fileName
+            fileName,
+            timestamp: Date.now()
           });
           if (Notification.isSupported()) {
             new Notification({
@@ -686,7 +655,11 @@ async function handleCliArgs(argv) {
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('vault:updated');
           }
-          sendVaultNavigate({ activeTab: 'hidden' });
+          sendVaultNavigate({
+            activeTab: 'hidden',
+            completedMessage: `👁️ تم إخفاء «${fileName}» بنجاح في الخزنة`,
+            timestamp: Date.now()
+          });
         } else {
           if (isUnlocked) {
             const op = vaultManager.createOperation(`cli:${vaultMode}`);
@@ -713,13 +686,19 @@ async function handleCliArgs(argv) {
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.webContents.send('vault:updated');
             }
-            sendVaultNavigate({});
+            const verbLabel = vaultMode === 'lock' ? 'قفل وتشفير' : 'قفل وإخفاء';
+            sendVaultNavigate({
+              activeTab: vaultMode,
+              completedMessage: `🔒 تم ${verbLabel} «${fileName}» بنجاح في الخزنة`,
+              timestamp: Date.now()
+            });
           } else {
             sendVaultNavigate({
               needUnlock: true,
               pendingAction: vaultMode,
               targetPath: resolved,
-              fileName
+              fileName,
+              timestamp: Date.now()
             });
             if (Notification.isSupported()) {
               new Notification({
@@ -739,9 +718,15 @@ async function handleCliArgs(argv) {
           body: e.message
         }).show();
       }
+      sendVaultNavigate({
+        errorMessage: `خطأ في الخزنة: ${e.message}`,
+        timestamp: Date.now()
+      });
       return;
     }
   }
+
+  if (explicitAction) return;
 
   handleFolderArgs(argv);
 }
@@ -968,7 +953,7 @@ function setupIpcHandlers() {
       try {
         return require('../package.json').version;
       } catch (__) {
-        return '1.7.113';
+        return '1.7.114';
       }
     }
   });

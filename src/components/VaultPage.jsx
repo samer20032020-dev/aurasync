@@ -49,7 +49,7 @@ function evaluatePasswordStrength(pwd, isRtl) {
   return { score, ...levels[score] };
 }
 
-export default function VaultPage({ initialAction, initialTarget, onShowToast }) {
+export default function VaultPage({ initialAction, initialTarget, navRequest, onShowToast }) {
   const { t, lang } = useI18n();
   const isRtl = lang === 'ar';
 
@@ -344,18 +344,31 @@ export default function VaultPage({ initialAction, initialTarget, onShowToast })
 
   // Handle incoming CLI actions / navigation requests (defer modal until vault is unlocked)
   useEffect(() => {
-    if (initialTarget) {
-      setActiveVaultTab('file_vault');
+    const req = navRequest || (initialTarget ? { targetPath: initialTarget, pendingAction: initialAction } : null);
+    if (!req) return;
+    setActiveVaultTab('file_vault');
+    if (req.activeTab === 'hidden') setFilterTab('hide');
+    else if (req.activeTab === 'lock' || req.activeTab === 'lock_hide') setFilterTab(req.activeTab);
+    if (req.errorMessage) {
+      if (onShowToast) onShowToast(req.errorMessage, 'error');
+    }
+    if (req.completedMessage) {
+      if (onShowToast) onShowToast(req.completedMessage, 'success');
+      loadVaultData();
+    }
+    const targetPath = req.targetPath || initialTarget;
+    const pendingAction = req.pendingAction || initialAction;
+    if (targetPath) {
       if (status.hasPassword && status.isUnlocked) {
-        setSelectedPaths([initialTarget]);
-        if (initialAction) setSelectedMode(initialAction);
+        setSelectedPaths([targetPath]);
+        if (pendingAction) setSelectedMode(pendingAction);
         setIsAddModalOpen(true);
         setPendingCliTarget(null);
       } else {
-        setPendingCliTarget({ path: initialTarget, mode: initialAction || 'lock_hide' });
+        setPendingCliTarget({ path: targetPath, mode: pendingAction || 'lock_hide' });
       }
     }
-  }, [initialTarget, initialAction]);
+  }, [navRequest, initialTarget, initialAction]);
 
   useEffect(() => {
     if (pendingCliTarget && status.hasPassword && status.isUnlocked) {

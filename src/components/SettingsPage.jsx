@@ -217,7 +217,7 @@ export default function SettingsPage({
   providers = [],
   folders = [],
   showToast,
-  appVersion = '1.7.113',
+  appVersion = '1.7.114',
   updateInfo = null,
   isDownloadingUpdate = false,
   updateProgress = null,
