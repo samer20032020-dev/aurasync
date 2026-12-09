@@ -110,10 +110,16 @@ public class MainActivity extends Activity {
             fallback.setText("AuraSync WebView is unavailable on this device (" + webViewErr.getClass().getSimpleName() + "). Please enable/update Android System WebView or Chrome.");
             setContentView(fallback);
             configureWindowStyle(true);
+        try {
+            AuraSyncUpdateCheckJobService.schedule(this);
+        } catch (Throwable ignored) {}
             return;
         }
 
         configureWindowStyle(true);
+        try {
+            AuraSyncUpdateCheckJobService.schedule(this);
+        } catch (Throwable ignored) {}
 
         try {
             transferCmdReceiver = new BroadcastReceiver() {
@@ -267,14 +273,16 @@ public class MainActivity extends Activity {
 
     private static final class Api26NotificationHelper {
         static Notification.Builder createBuilder(MainActivity activity, NotificationManager nm, String channelId, boolean openUpdateSheet) {
+            String targetChannel = openUpdateSheet ? "aurasync_updates_high" : channelId;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 NotificationChannel ch = new NotificationChannel(
-                    channelId,
-                    "AuraSync Transfers & Updates",
-                    NotificationManager.IMPORTANCE_DEFAULT
+                    targetChannel,
+                    openUpdateSheet ? "AuraSync Updates" : "AuraSync Transfers & Alerts",
+                    openUpdateSheet ? NotificationManager.IMPORTANCE_HIGH : NotificationManager.IMPORTANCE_DEFAULT
                 );
+                if (openUpdateSheet) ch.enableVibration(true);
                 nm.createNotificationChannel(ch);
-                return new Notification.Builder(activity, channelId);
+                return new Notification.Builder(activity, targetChannel);
             }
             return new Notification.Builder(activity);
         }
@@ -1047,6 +1055,13 @@ public class MainActivity extends Activity {
                     nm.cancel(9102);
                 }
             } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void syncNotificationsPreference(final boolean enabled, final String lang) {
+            try {
+                AuraSyncUpdateCheckJobService.syncPreferenceAndSchedule(MainActivity.this, enabled, lang);
+            } catch (Throwable ignored) {}
         }
 
         @JavascriptInterface

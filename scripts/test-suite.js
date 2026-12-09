@@ -2337,6 +2337,22 @@ async function runTests() {
     'MobileCloudExplorer supports 1-tap Select All in active category and batch restore'
   );
 
+  console.log('\n--- 51. Closed-App Background Update JobService & High-Priority Notification Channel ---');
+  const jobSvc51 = fs.readFileSync(path.join(rootDir, 'mobile', 'android', 'src', 'com', 'aurasync', 'mobile', 'AuraSyncUpdateCheckJobService.java'), 'utf8');
+  assert(
+    jobSvc51.includes('extends JobService') &&
+      jobSvc51.includes('isApkAssetAvailable') &&
+      jobSvc51.includes('aurasync_updates_high') &&
+      manifest49.includes('.AuraSyncUpdateCheckJobService') &&
+      manifest49.includes('RECEIVE_BOOT_COMPLETED'),
+    'Android schedules periodic JobService to check GitHub releases even when app is closed'
+  );
+  assert(
+    javaBridge48.includes('syncNotificationsPreference') &&
+      mEng47.includes('syncNotificationsPreference'),
+    'mobileEngine syncs user notifications preference directly with native Android JobScheduler'
+  );
+
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);
   console.log('=====================================================\n');

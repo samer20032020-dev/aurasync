@@ -234,6 +234,13 @@ class MobileEngine {
         else if (cmd === 'cancel') this.cancelActiveTransfer();
       };
 
+      try {
+        window.AuraSyncAndroid?.syncNotificationsPreference?.(
+          this.isNotificationsEnabled(),
+          this.settings?.language || 'ar'
+        );
+      } catch (_) {}
+
       window.onAuraSyncNativeUploadResult = (result) => {
         if (!result || !result.transferId) return;
         const waiter = this.nativeUploadWaiters.get(result.transferId);
@@ -3257,6 +3264,11 @@ class MobileEngine {
     if (!next && typeof window !== 'undefined' && window.AuraSyncAndroid?.cancelAppNotifications) {
       try { window.AuraSyncAndroid.cancelAppNotifications(); } catch (_) {}
     }
+    try {
+      if (typeof window !== 'undefined' && window.AuraSyncAndroid?.syncNotificationsPreference) {
+        window.AuraSyncAndroid.syncNotificationsPreference(next, this.settings?.language || 'ar');
+      }
+    } catch (_) {}
     return updatedPerms;
   }
 
