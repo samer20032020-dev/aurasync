@@ -70,7 +70,7 @@ function getExpectedPinLength() {
 }
 
 export default function MobileApp({
-  version = '1.0.83',
+  version = '1.0.84',
   onSwitchToDesktop,
 }) {
   const { language, setLanguage } = useTranslation();

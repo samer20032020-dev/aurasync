@@ -2093,6 +2093,138 @@ public class MainActivity extends Activity {
             }
             return res.toString();
         }
+
+        private boolean moveFileSafely(File src, File dst) {
+            try {
+                if (src.equals(dst)) return true;
+                File parent = dst.getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+                File target = dst;
+                if (target.exists()) {
+                    String name = dst.getName();
+                    int dot = name.lastIndexOf('.');
+                    String base = dot > 0 ? name.substring(0, dot) : name;
+                    String ext = dot > 0 ? name.substring(dot) : "";
+                    target = new File(parent, base + "_" + System.currentTimeMillis() + ext);
+                }
+                if (src.renameTo(target)) return true;
+                try (InputStream in = new FileInputStream(src); OutputStream out = new FileOutputStream(target)) {
+                    byte[] buf = new byte[131072];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    out.flush();
+                }
+                if (target.exists() && target.length() == src.length()) {
+                    src.delete();
+                    return true;
+                }
+            } catch (Exception ignored) {}
+            return false;
+        }
+
+        @JavascriptInterface
+        public String organizeRestoredDownloads() {
+            JSONObject res = new JSONObject();
+            int movedMusic = 0;
+            int movedVoice = 0;
+            int movedPhotos = 0;
+            int movedVideos = 0;
+            try {
+                boolean hasAllFiles = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager();
+                res.put("hasAllFilesAccess", hasAllFiles);
+                if (!hasAllFiles) {
+                    res.put("success", false);
+                    res.put("needsAllFilesAccess", true);
+                    return res.toString();
+                }
+
+                File extRoot = Environment.getExternalStorageDirectory();
+                File srcDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "AuraSync");
+                if (!srcDir.exists() || !srcDir.isDirectory()) {
+                    res.put("success", true);
+                    res.put("movedMusic", 0);
+                    res.put("movedVoice", 0);
+                    res.put("movedPhotos", 0);
+                    res.put("movedVideos", 0);
+                    return res.toString();
+                }
+
+                File voiceDir = new File(extRoot, "Recordings/AuraSync Voice");
+                if (!voiceDir.exists()) voiceDir.mkdirs();
+                try {
+                    File noMedia = new File(voiceDir, ".nomedia");
+                    if (!noMedia.exists()) noMedia.createNewFile();
+                } catch (Exception ignored) {}
+
+                File musicDir = new File(extRoot, "Music/AuraSync Songs");
+                File picDir = new File(extRoot, "Pictures/AuraSync Restored");
+                File vidDir = new File(extRoot, "Movies/AuraSync Restored");
+
+                java.util.List<String> scanPaths = new java.util.ArrayList<>();
+                File[] files = srcDir.listFiles();
+                if (files != null) {
+                    for (File f : files) {
+                        if (!f.isFile()) continue;
+                        String name = f.getName();
+                        if (name.startsWith(".")) continue;
+                        String lower = name.toLowerCase(Locale.US);
+                        String classified = classifyScannedFile(name, "");
+                        if ("audio".equals(classified)) {
+                            if (isVoiceRecordingItem(name, lower)) {
+                                File dst = new File(voiceDir, name);
+                                String oldPath = f.getAbsolutePath();
+                                if (moveFileSafely(f, dst)) {
+                                    movedVoice++;
+                                    scanPaths.add(oldPath);
+                                }
+                            } else {
+                                File dst = new File(musicDir, name);
+                                String oldPath = f.getAbsolutePath();
+                                if (moveFileSafely(f, dst)) {
+                                    movedMusic++;
+                                    scanPaths.add(oldPath);
+                                    scanPaths.add(dst.getAbsolutePath());
+                                }
+                            }
+                        } else if ("image".equals(classified)) {
+                            File dst = new File(picDir, name);
+                            String oldPath = f.getAbsolutePath();
+                            if (moveFileSafely(f, dst)) {
+                                movedPhotos++;
+                                scanPaths.add(oldPath);
+                                scanPaths.add(dst.getAbsolutePath());
+                            }
+                        } else if ("video".equals(classified)) {
+                            File dst = new File(vidDir, name);
+                            String oldPath = f.getAbsolutePath();
+                            if (moveFileSafely(f, dst)) {
+                                movedVideos++;
+                                scanPaths.add(oldPath);
+                                scanPaths.add(dst.getAbsolutePath());
+                            }
+                        }
+                    }
+                }
+
+                if (!scanPaths.isEmpty()) {
+                    try {
+                        MediaScannerConnection.scanFile(MainActivity.this, scanPaths.toArray(new String[0]), null, null);
+                    } catch (Exception ignored) {}
+                }
+
+                res.put("success", true);
+                res.put("movedMusic", movedMusic);
+                res.put("movedVoice", movedVoice);
+                res.put("movedPhotos", movedPhotos);
+                res.put("movedVideos", movedVideos);
+            } catch (Exception e) {
+                try {
+                    res.put("success", false);
+                    res.put("error", e.getMessage());
+                } catch (Exception ignored) {}
+            }
+            return res.toString();
+        }
     }
 
     @Override

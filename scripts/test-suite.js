@@ -2391,6 +2391,16 @@ async function runTests() {
     'MobileHome & MobileCloudExplorer allow restoring Music separately from Voice Notes'
   );
 
+  console.log('\n--- 54. Smart Local Organizer for Previously Restored Downloads (Lark Player & Gallery Fix) ---');
+  assert(
+    javaBridge48.includes('organizeRestoredDownloads') &&
+      javaBridge48.includes('moveFileSafely') &&
+      mEng47.includes('organizeRestoredDownloads') &&
+      mHome50.includes('organizeRestoredDownloads') &&
+      mSet47.includes('organizeRestoredDownloads'),
+    'AuraSync provides 1-tap native Download/AuraSync organizer separating Music, Voice (.nomedia), Photos, and Videos'
+  );
+
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);
   console.log('=====================================================\n');

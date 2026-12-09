@@ -2906,6 +2906,15 @@ class MobileEngine {
     return { nativeSupported: false, permissionGranted: false, hasAllFilesAccess: false, categories: null, items: [], count: 0, totalBytes: 0, totalMB: 0 };
   }
 
+  organizeRestoredDownloads() {
+    try {
+      if (typeof window !== 'undefined' && window.AuraSyncAndroid?.organizeRestoredDownloads) {
+        return JSON.parse(window.AuraSyncAndroid.organizeRestoredDownloads() || '{}');
+      }
+    } catch (_) {}
+    return { success: false, unsupported: true };
+  }
+
   groupScannedItemsByFolder(scanResult) {
     const items = Array.isArray(scanResult?.items) ? scanResult.items : [];
     const map = new Map();

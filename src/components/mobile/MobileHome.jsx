@@ -19,7 +19,7 @@ const CLOUD_OPTIONS = [
 ];
 
 export default function MobileHome({
-  version = '1.0.83',
+  version = '1.0.84',
   theme = 'dark',
   isDark: isDarkProp,
   liteMode: liteModeProp,
@@ -1544,6 +1544,37 @@ export default function MobileHome({
               }}
             >
               {mt(isRtl, '🔍 تصفح وتحديد ملفات معينة في (ملفاتي)', '🔍 Browse & Select in My Files')}
+            </MobileButton>
+          )}
+
+          {runtimeInfo.isAndroidNative && (
+            <MobileButton
+              variant="secondary"
+              fullWidth
+              onClick={() => {
+                triggerHaptic(20);
+                const res = mobileEngine.organizeRestoredDownloads?.() || {};
+                if (res.needsAllFilesAccess) {
+                  window.AuraSyncAndroid?.requestAllFilesPermission?.();
+                  if (notifyToast) {
+                    notifyToast(mt(isRtl, 'فعّل إذن الوصول لجميع الملفات ثم أعد الضغط لفرز الملفات', 'Grant All-Files Access first'), 'warn', { force: true });
+                  }
+                  return;
+                }
+                const total = Number(res.movedMusic || 0) + Number(res.movedVoice || 0) + Number(res.movedPhotos || 0) + Number(res.movedVideos || 0);
+                setShowRestoreSheet(false);
+                if (notifyToast) {
+                  notifyToast(
+                    total > 0
+                      ? mt(isRtl, `✓ تم فرز ${total} ملف: ${res.movedMusic || 0} أغنية، عزل ${res.movedVoice || 0} تسجيل، ${res.movedPhotos || 0} صورة`, `✓ Sorted ${total} file(s) out of Downloads`)
+                      : mt(isRtl, 'مجلد Download/AuraSync منظم بالفعل', 'Download/AuraSync already organized'),
+                    total > 0 ? 'success' : 'info',
+                    { force: true }
+                  );
+                }
+              }}
+            >
+              {mt(isRtl, '🧹 فرز وترتيب المستعاد سابقاً (فصل الأغاني عن التسجيلات)', '🧹 Sort Previous Restore (Fix Lark Player)')}
             </MobileButton>
           )}
         </div>

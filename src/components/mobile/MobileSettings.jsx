@@ -137,7 +137,7 @@ function SegmentedChoice({ options, value, onSelect, ariaLabel }) {
  * Built with Soft-Luxury Dark/Light tokens, GPU-safe interactions, and honest engine wiring.
  */
 export default function MobileSettings({
-  version = '1.0.83',
+  version = '1.0.84',
   theme = 'dark',
   isDark: isDarkProp,
   language: languageProp,
@@ -1466,6 +1466,35 @@ export default function MobileSettings({
             <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--m-text-secondary)', textAlign: 'start' }}>
               {downloadSummary.text}
             </div>
+          )}
+
+          {runtimeInfo.isAndroidNative && (
+            <MobileButton
+              variant="secondary"
+              fullWidth
+              onClick={() => {
+                triggerHaptic(20);
+                const res = mobileEngine.organizeRestoredDownloads?.() || {};
+                if (res.needsAllFilesAccess) {
+                  window.AuraSyncAndroid?.requestAllFilesPermission?.();
+                  notify(mt(isRtl, 'فعّل إذن الوصول لجميع الملفات ثم أعد الضغط لفرز الملفات', 'Enable All-Files Access first, then tap again'), 'warn');
+                  return;
+                }
+                const totalMoved = Number(res.movedMusic || 0) + Number(res.movedVoice || 0) + Number(res.movedPhotos || 0) + Number(res.movedVideos || 0);
+                const msg = totalMoved > 0
+                  ? mt(
+                      isRtl,
+                      `✓ تم فرز ${totalMoved}: ${res.movedMusic || 0} أغنية، عزل ${res.movedVoice || 0} تسجيل بـ .nomedia، ${res.movedPhotos || 0} صورة، ${res.movedVideos || 0} فيديو`,
+                      `✓ Sorted ${totalMoved}: ${res.movedMusic || 0} songs, ${res.movedVoice || 0} voice muted (.nomedia), ${res.movedPhotos || 0} photos, ${res.movedVideos || 0} videos`
+                    )
+                  : mt(isRtl, 'لا توجد ملفات مختلطة في Download/AuraSync حالياً', 'Download/AuraSync is already clean');
+                setDownloadSummary({ tone: totalMoved > 0 ? 'success' : 'info', text: msg });
+                notify(msg, totalMoved > 0 ? 'success' : 'info', { force: true });
+              }}
+              style={{ fontSize: 12 }}
+            >
+              {mt(isRtl, '🧹 فرز المستعاد سابقاً (فصل الأغاني عن التسجيلات)', '🧹 Sort Previously Restored (Fix Lark Player & Gallery)')}
+            </MobileButton>
           )}
 
           <MobileButton variant="danger" fullWidth onClick={() => openWipeFlow('local_cache')} style={{ fontSize: 12.5 }}>
