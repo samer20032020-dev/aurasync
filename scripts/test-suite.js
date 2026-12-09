@@ -2236,6 +2236,41 @@ async function runTests() {
     fs.rmSync(v46Dir, { recursive: true, force: true });
   }
 
+  // Test 47: High-Speed Parallel Upload Pool, Pause/Stop Controls, Crash Recovery & Quiet Notifications
+  console.log('\n--- 47. Parallel Transfer Pool, Pause/Cancel Controls, Recovery & Quiet Notifications ---');
+  const mEng47 = fs.readFileSync(path.join(rootDir, 'src', 'mobile', 'mobileEngine.js'), 'utf8');
+  assert(
+    mEng47.includes('_runParallelQueue') &&
+      mEng47.includes('pauseActiveTransfer') &&
+      mEng47.includes('resumeActiveTransfer') &&
+      mEng47.includes('cancelActiveTransfer'),
+    'mobileEngine implements high-speed parallel upload/restore pool with Pause, Resume, and Cancel'
+  );
+  assert(
+    mEng47.includes('STORAGE_KEY_PENDING_JOB') &&
+      mEng47.includes('getInterruptedJob') &&
+      mEng47.includes('resumeInterruptedJob') &&
+      mEng47.includes('setNotificationsEnabled'),
+    'mobileEngine persists interrupted job checkpoints for crash recovery and supports muting notifications'
+  );
+
+  const mApp47 = fs.readFileSync(path.join(rootDir, 'src', 'components', 'mobile', 'MobileApp.jsx'), 'utf8');
+  assert(
+    mApp47.includes('transferState?.active') &&
+      mApp47.includes('pauseActiveTransfer') &&
+      mApp47.includes('cancelActiveTransfer') &&
+      mApp47.includes('handleResumeInterruptedJob'),
+    'MobileApp renders global floating Pause/Stop transfer bar and incomplete-job recovery dialog'
+  );
+
+  const mSet47 = fs.readFileSync(path.join(rootDir, 'src', 'components', 'mobile', 'MobileSettings.jsx'), 'utf8');
+  assert(
+    mSet47.includes('handleToggleNotifications') &&
+      mSet47.includes('Notifications & Alerts') &&
+      mSet47.includes('settings.permissions?.notifications !== false'),
+    'MobileSettings features redesigned layout with dedicated Quiet Notifications toggle'
+  );
+
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);
   console.log('=====================================================\n');

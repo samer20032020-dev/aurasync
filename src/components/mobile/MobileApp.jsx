@@ -70,7 +70,7 @@ function getExpectedPinLength() {
 }
 
 export default function MobileApp({
-  version = '1.0.75',
+  version = '1.0.76',
   onSwitchToDesktop,
 }) {
   const { language, setLanguage } = useTranslation();
@@ -117,6 +117,10 @@ export default function MobileApp({
   const [pinError, setPinError] = useState(false);
   const [pinSuccess, setPinSuccess] = useState(false);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
+  const [transferState, setTransferState] = useState(() => mobileEngine.getTransferState?.() || { active: false });
+  const [interruptedJob, setInterruptedJob] = useState(() => mobileEngine.getInterruptedJob?.() || null);
+  const [isResumingJob, setIsResumingJob] = useState(false);
+  const [resumePickRequest, setResumePickRequest] = useState(null);
 
   const isDark = theme !== 'light';
   const toastTimerRef = useRef(null);
@@ -327,6 +331,13 @@ export default function MobileApp({
         checkUpdatesNow({ manual: false });
       }
     };
+    const unsubTransfer = mobileEngine.subscribe((event, data) => {
+      if (event === 'transfer_progress' && data) {
+        setTransferState(data);
+      } else if (event === 'pending_job_changed') {
+        setInterruptedJob(data || null);
+      }
+    });
     const onSwMessage = (event) => {
       if (event?.data?.type === 'OPEN_UPDATE_SHEET') {
         onOpenEvent();
@@ -337,6 +348,7 @@ export default function MobileApp({
     document.addEventListener('visibilitychange', onResumeCheck);
     navigator.serviceWorker?.addEventListener?.('message', onSwMessage);
     return () => {
+      unsubTransfer();
       window.removeEventListener('aurasync:open-update', onOpenEvent);
       document.removeEventListener('visibilitychange', onResumeCheck);
       navigator.serviceWorker?.removeEventListener?.('message', onSwMessage);
@@ -584,6 +596,50 @@ export default function MobileApp({
       ? { color: 'var(--m-warning)', border: 'var(--m-warning-border)', bg: 'var(--m-warning-soft)' }
       : { color: 'var(--m-accent)', border: 'var(--m-accent-border)', bg: 'var(--m-accent-soft)' };
 
+  const handleResumeInterruptedJob = async () => {
+    if (isResumingJob) return;
+    triggerHaptic(22);
+    setIsResumingJob(true);
+    try {
+      const targetMode = interruptedJob?.mode || 'copy';
+      setInterruptedJob(null);
+      if (targetMode === 'restore') {
+        handleTabChange('files');
+      } else {
+        handleTabChange('home');
+      }
+      const res = await mobileEngine.resumeInterruptedJob();
+      if (res?.requiresManualPick) {
+        setResumePickRequest({ mode: res.mode, remainingCount: res.remainingCount, ts: Date.now() });
+        showToast(
+          mt(
+            isRtl,
+            `اختر الملفات لإكمال المتبقي (${res.remainingCount} ملف)`,
+            `Pick files to resume remaining (${res.remainingCount})`
+          ),
+          'info'
+        );
+      } else if (res?.cancelled) {
+        showToast(mt(isRtl, 'تم إلغاء العملية', 'Transfer cancelled'), 'info');
+      } else if (res?.resumed) {
+        showToast(mt(isRtl, '✓ تم إكمال العملية بنجاح', '✓ Transfer resumed and completed'), 'success');
+      }
+    } catch (err) {
+      if (!err?.isCancelled) {
+        showToast(err?.message || mt(isRtl, 'تعذر استكمال العملية', 'Could not resume transfer'), 'warn');
+      }
+    } finally {
+      setIsResumingJob(false);
+    }
+  };
+
+  const handleDiscardInterruptedJob = () => {
+    triggerHaptic(15);
+    mobileEngine.clearPendingJob?.();
+    setInterruptedJob(null);
+    showToast(mt(isRtl, 'تم إلغاء المهمة المعلقة', 'Pending job discarded'), 'info');
+  };
+
   const childProps = {
     version,
     theme,
@@ -600,6 +656,8 @@ export default function MobileApp({
     onSwitchToDesktop,
     onOpenLogin: () => setShowLoginScreen(true),
     onLockNow: handleLockNow,
+    resumePickRequest,
+    onClearResumePick: () => setResumePickRequest(null),
   };
 
   return (
@@ -1049,6 +1107,165 @@ export default function MobileApp({
           )}
         </div>
       </main>
+
+      {/* ── Global Floating Pause / Stop Transfer Bar ───────────────────── */}
+      {transferState?.active && !isLocked && (
+        <div
+          role="region"
+          aria-label={mt(isRtl, 'التحكم في النقل النشط', 'Active Transfer Control')}
+          style={{
+            position: 'fixed',
+            bottom: 'calc(76px + env(safe-area-inset-bottom, 0px))',
+            left: 12,
+            right: 12,
+            maxWidth: 456,
+            margin: '0 auto',
+            zIndex: 45,
+            padding: '10px 12px',
+            borderRadius: 16,
+            background: 'var(--m-bg-surface)',
+            border: '1.5px solid var(--m-accent-border)',
+            boxShadow: 'var(--m-shadow-sheet)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            boxSizing: 'border-box',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <div style={{ minWidth: 0, flex: 1, textAlign: 'start' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 800, color: 'var(--m-text-primary)' }}>
+                <span>
+                  {transferState.paused
+                    ? mt(isRtl, '⏸ متوقف مؤقتاً', '⏸ Paused')
+                    : transferState.mode === 'move'
+                    ? mt(isRtl, '🚀 نقل ومسح سريع', '🚀 Fast Move & Free')
+                    : transferState.mode === 'restore'
+                    ? mt(isRtl, '⬇️ استعادة للموبايل', '⬇️ Restoring to Phone')
+                    : mt(isRtl, '☁️ نسخ كامل سريع', '☁️ Fast Cloud Copy')}
+                </span>
+                <span className="m-tabular" dir="ltr" style={{ fontSize: 11, fontWeight: 700, color: 'var(--m-accent)' }}>
+                  ({transferState.done}/{transferState.total} • {transferState.percent}%)
+                </span>
+              </div>
+              {transferState.currentName && (
+                <div
+                  dir="ltr"
+                  style={{
+                    fontSize: 11,
+                    color: 'var(--m-text-secondary)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    marginTop: 2,
+                    textAlign: isRtl ? 'right' : 'left',
+                  }}
+                >
+                  {transferState.currentName}
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(18);
+                  if (transferState.paused) mobileEngine.resumeActiveTransfer();
+                  else mobileEngine.pauseActiveTransfer();
+                }}
+                style={{
+                  minHeight: 38,
+                  padding: '6px 11px',
+                  borderRadius: 11,
+                  border: '1px solid var(--m-accent-border)',
+                  background: 'var(--m-accent-soft)',
+                  color: 'var(--m-accent)',
+                  fontSize: 11.5,
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                {transferState.paused ? mt(isRtl, '▶ متابعة', '▶ Resume') : mt(isRtl, '⏸ إيقاف', '⏸ Pause')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(25);
+                  mobileEngine.cancelActiveTransfer();
+                  showToast(mt(isRtl, 'تم إيقاف وإلغاء العملية', 'Transfer stopped & cancelled'), 'info');
+                }}
+                style={{
+                  minHeight: 38,
+                  padding: '6px 11px',
+                  borderRadius: 11,
+                  border: '1px solid var(--m-danger-border)',
+                  background: 'var(--m-danger-soft)',
+                  color: 'var(--m-danger)',
+                  fontSize: 11.5,
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                {mt(isRtl, 'إلغاء', 'Stop')}
+              </button>
+            </div>
+          </div>
+
+          <MobileProgressBar value={transferState.percent} tone={transferState.paused ? 'warning' : 'accent'} height={5} />
+        </div>
+      )}
+
+      {/* ── Interrupted Transfer Recovery Small Window ─────────────────── */}
+      <MobileBottomSheet
+        open={Boolean(interruptedJob) && !isLocked && !transferState?.active}
+        onClose={handleDiscardInterruptedJob}
+        title={mt(isRtl, 'عملية نقل أو نسخ غير مكتملة', 'Incomplete Transfer Detected')}
+        subtitle={
+          interruptedJob
+            ? mt(
+                isRtl,
+                interruptedJob.mode === 'move'
+                  ? 'توقف نقل المعرض والملفات قبل إغلاق التطبيق'
+                  : interruptedJob.mode === 'restore'
+                  ? 'توقفت استعادة الملفات قبل إغلاق التطبيق'
+                  : 'توقف النسخ الاحتياطي قبل إغلاق التطبيق',
+                'A transfer was interrupted when the app closed'
+              )
+            : ''
+        }
+        closeLabel={mt(isRtl, 'إغلاق', 'Close')}
+        footer={
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <MobileButton variant="danger" onClick={handleDiscardInterruptedJob}>
+              {mt(isRtl, 'إلغاء', 'Cancel')}
+            </MobileButton>
+            <MobileButton variant="primary" loading={isResumingJob} onClick={handleResumeInterruptedJob}>
+              {mt(isRtl, 'متابعة الإكمال', 'Resume Now')}
+            </MobileButton>
+          </div>
+        }
+      >
+        {interruptedJob && (
+          <div
+            className="m-card"
+            style={{
+              padding: '12px 14px',
+              background: 'var(--m-bg-surface-2)',
+              fontSize: 12.5,
+              lineHeight: 1.6,
+              color: 'var(--m-text-secondary)',
+              textAlign: 'start',
+            }}
+          >
+            {mt(
+              isRtl,
+              `كان هناك عملية قيد التنفيذ لـ ${interruptedJob.totalCount || interruptedJob.remainingItems.length} ملف، وتبقّى ${interruptedJob.remainingItems.length} ملف لم يكتمل. هل تريد إكمال المتبقي الآن بأقصى سرعة أم الإلغاء؟`,
+              `${interruptedJob.remainingItems.length} of ${interruptedJob.totalCount || interruptedJob.remainingItems.length} file(s) are still pending. Resume at full speed or cancel?`
+            )}
+          </div>
+        )}
+      </MobileBottomSheet>
 
       {/* ── Thumb-Ergonomic Bottom Navigation Bar ────────────────────────── */}
       <nav

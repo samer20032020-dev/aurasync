@@ -19,7 +19,7 @@ const CLOUD_OPTIONS = [
 ];
 
 export default function MobileHome({
-  version = '1.0.75',
+  version = '1.0.76',
   theme = 'dark',
   isDark: isDarkProp,
   liteMode: liteModeProp,
@@ -29,6 +29,8 @@ export default function MobileHome({
   onNavigateTab,
   onShowToast,
   showToast,
+  resumePickRequest,
+  onClearResumePick,
 }) {
   const { language: ctxLanguage } = useTranslation();
   const effectiveLang = langProp || ctxLanguage || mobileEngine.settings?.language || 'ar';
@@ -86,6 +88,13 @@ export default function MobileHome({
       setIsOnline(isOnlineProp);
     }
   }, [isOnlineProp]);
+
+  useEffect(() => {
+    if (!resumePickRequest) return;
+    if (resumePickRequest.mode === 'move') setShowMoveSheet(true);
+    else setShowCopySheet(true);
+    if (typeof onClearResumePick === 'function') onClearResumePick();
+  }, [resumePickRequest, onClearResumePick]);
 
   const verifyCloudFolder = useCallback(async (providerId) => {
     if (!providerId) return null;
@@ -251,6 +260,11 @@ export default function MobileHome({
           setGalleryProgress(Math.max(2, prog?.percent || 0));
           if (prog?.currentName) setGalleryCurrentFile(prog.currentName);
         });
+        if (res?.cancelled) {
+          setGalleryDone(false);
+          if (notifyToast) notifyToast(mt(isRtl, 'تم إيقاف وإلغاء النقل', 'Move cancelled'), 'info');
+          return;
+        }
         setMoveResult(res);
         setStorageInfo(mobileEngine.getDeviceStorageInfo?.() || { nativeSupported: false });
       } else {
@@ -275,6 +289,10 @@ export default function MobileHome({
       }
     } catch (err) {
       setGalleryDone(false);
+      if (err?.isCancelled) {
+        if (notifyToast) notifyToast(mt(isRtl, 'تم إيقاف وإلغاء العملية', 'Transfer stopped'), 'info');
+        return;
+      }
       setUploadFailures([...(mobileEngine.uploadFailures || [])]);
       if (notifyToast) {
         notifyToast(
@@ -336,6 +354,11 @@ export default function MobileHome({
           setGalleryProgress(Math.max(2, prog?.percent || 0));
           if (prog?.currentName) setGalleryCurrentFile(prog.currentName);
         });
+        if (res?.cancelled) {
+          setGalleryDone(false);
+          if (notifyToast) notifyToast(mt(isRtl, 'تم إيقاف وإلغاء النقل', 'Move cancelled'), 'info');
+          return;
+        }
         setMoveResult(res);
       } else {
         await mobileEngine.uploadFilesReal(items, (prog) => {
@@ -351,6 +374,10 @@ export default function MobileHome({
       setGalleryDone(true);
     } catch (err) {
       setGalleryDone(false);
+      if (err?.isCancelled) {
+        if (notifyToast) notifyToast(mt(isRtl, 'تم إيقاف وإلغاء العملية', 'Transfer stopped'), 'info');
+        return;
+      }
       setUploadFailures([...(mobileEngine.uploadFailures || [])]);
       if (notifyToast) {
         notifyToast(err?.message || mt(isRtl, 'تعذر إتمام النقل السحابي', 'Cloud transfer failed'), 'warn');

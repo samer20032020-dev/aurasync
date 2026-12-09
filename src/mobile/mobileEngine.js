@@ -21,6 +21,7 @@ const STORAGE_KEY_PKCE_TMP  = 'aurasync_mobile_web_pkce';
 const STORAGE_KEY_WEBAUTHN  = 'aurasync_mobile_webauthn_cred';
 const STORAGE_KEY_PERMS_OK  = 'aurasync_mobile_perms_granted';
 const STORAGE_KEY_NOTIFIED_UPD = 'aurasync_mobile_notified_update';
+const STORAGE_KEY_PENDING_JOB = 'aurasync_mobile_pending_job';
 
 const MOBILE_FOLDER_NAME    = 'aurasync-mobile';
 const MOBILE_PWA_URL        = 'https://samer20032020-dev.github.io/aurasync/mobile/';
@@ -191,10 +192,21 @@ class MobileEngine {
     this.folderIdCache       = new Map();
     this.nativeUploadWaiters = new Map();
     this.nativeDownloadWaiters = new Map();
+    this._activeTransfer     = null;
+    this._lastCheckpointAt   = 0;
     this.isNative            = typeof window !== 'undefined' && Boolean(window.AuraSyncAndroid);
     this.isOnline            = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
 
     if (typeof window !== 'undefined') {
+      const flushCheckpointOnExit = () => {
+        try {
+          if (this._activeTransfer && !this._activeTransfer.cancelled) {
+            this._savePendingJobFromControl(this._activeTransfer);
+          }
+        } catch (_) {}
+      };
+      window.addEventListener('pagehide', flushCheckpointOnExit);
+      window.addEventListener('beforeunload', flushCheckpointOnExit);
       window.addEventListener('online', () => {
         this.isOnline = true;
         this.notifyListeners('network_changed', { isOnline: true });
@@ -1529,7 +1541,7 @@ class MobileEngine {
     };
   }
 
-  async _uploadSingleBrowserFile(providerId, token, folderId, fileObj, onChunkProgress = null) {
+  async _uploadSingleBrowserFile(providerId, token, folderId, fileObj, onChunkProgress = null, signal = null) {
     const name = fileObj.name || `upload_${Date.now()}`;
     const mimeType = fileObj.type || 'application/octet-stream';
     const size = Number(fileObj.size || 0);
@@ -1545,7 +1557,8 @@ class MobileEngine {
       const res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size,mimeType,thumbnailLink', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
-        body: form
+        body: form,
+        signal: signal || undefined
       });
       if (!res.ok) {
         const text = await res.text().catch(() => '');
@@ -1634,8 +1647,8 @@ class MobileEngine {
     throw new Error(`Unsupported cloud provider: ${providerId}`);
   }
 
-  async _uploadNativeContentUri(providerId, token, folderId, item, index) {
-    const transferId = `tx_${Date.now()}_${index}`;
+  async _uploadNativeContentUri(providerId, token, folderId, item, index, signal = null) {
+    const transferId = `tx_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 6)}`;
     const safeName = item.name || `shared_${Date.now()}_${index}`;
     let uploadUrl = '';
     let method = 'POST';
@@ -1662,7 +1675,8 @@ class MobileEngine {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json; charset=UTF-8'
         },
-        body: JSON.stringify({ name: safeName, parents: [folderId] })
+        body: JSON.stringify({ name: safeName, parents: [folderId] }),
+        signal: signal || undefined
       });
       if (!initRes.ok) {
         const t = await initRes.text().catch(() => '');
@@ -1726,6 +1740,232 @@ class MobileEngine {
     };
   }
 
+  _serializeJobItem(entry, idx = 0) {
+    if (!entry) return null;
+    const isFile = typeof File !== 'undefined' && entry instanceof File;
+    const isBlob = typeof Blob !== 'undefined' && entry instanceof Blob;
+    return {
+      key: entry._jobKey || `${entry.id || entry.uri || entry.cloudFileId || entry.name || 'item'}_${idx}`,
+      id: entry.id || null,
+      name: entry.name || `file_${idx + 1}`,
+      type: entry.type || 'file',
+      mimeType: entry.mimeType || (isFile ? entry.type : '') || 'application/octet-stream',
+      sizeBytes: (isFile || isBlob) ? Number(entry.size || 0) : Number(entry.sizeBytes || Math.round((Number(entry.sizeMB) || 0) * 1048576)),
+      sizeMB: (isFile || isBlob) ? Number((entry.size / 1048576).toFixed(2)) : Number(entry.sizeMB || 0),
+      uri: entry.uri || null,
+      filePath: entry.filePath || null,
+      cloudFileId: entry.cloudFileId || null,
+      provider: entry.provider || null,
+      downloadUrl: entry.downloadUrl || null
+    };
+  }
+
+  _savePendingJobFromControl(ctrl) {
+    if (!ctrl || ctrl.cancelled) return;
+    try {
+      const remainingItems = Array.from(ctrl.remainingMap.values());
+      if (remainingItems.length === 0) {
+        localStorage.removeItem(STORAGE_KEY_PENDING_JOB);
+        return;
+      }
+      const payload = {
+        mode: ctrl.mode,
+        totalCount: ctrl.total,
+        completedCount: ctrl.done,
+        remainingItems: remainingItems.slice(0, 3000),
+        startedAt: ctrl.startedAt,
+        updatedAt: Date.now()
+      };
+      localStorage.setItem(STORAGE_KEY_PENDING_JOB, JSON.stringify(payload));
+    } catch (_) {}
+  }
+
+  getInterruptedJob() {
+    if (this._activeTransfer) return null;
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_PENDING_JOB);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.remainingItems) || parsed.remainingItems.length === 0) {
+        localStorage.removeItem(STORAGE_KEY_PENDING_JOB);
+        return null;
+      }
+      return parsed;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  clearPendingJob() {
+    try { localStorage.removeItem(STORAGE_KEY_PENDING_JOB); } catch (_) {}
+    this.notifyListeners('pending_job_changed', null);
+  }
+
+  getTransferState() {
+    const c = this._activeTransfer;
+    if (!c) {
+      return { active: false, mode: null, paused: false, cancelled: false, done: 0, total: 0, percent: 0, currentName: '', freedMB: 0 };
+    }
+    return {
+      active: true,
+      mode: c.mode,
+      paused: Boolean(c.paused),
+      cancelled: Boolean(c.cancelled),
+      done: c.done,
+      total: c.total,
+      percent: c.percent,
+      currentName: c.currentName || '',
+      freedMB: Number((c.freedBytes / 1048576).toFixed(1))
+    };
+  }
+
+  _startTransferControl(mode, rawItems) {
+    const list = Array.from(rawItems || []);
+    const remainingMap = new Map();
+    const keyedItems = list.map((item, idx) => {
+      const ser = this._serializeJobItem(item, idx);
+      if (ser) remainingMap.set(ser.key, ser);
+      return { item, key: ser?.key || `k_${idx}`, ser };
+    });
+
+    const ctrl = {
+      id: `job_${Date.now()}`,
+      mode,
+      paused: false,
+      cancelled: false,
+      abortController: typeof AbortController === 'function' ? new AbortController() : null,
+      resumeWaiters: [],
+      done: 0,
+      total: list.length,
+      percent: list.length > 0 ? 1 : 100,
+      currentName: list[0]?.name || '',
+      freedBytes: 0,
+      startedAt: Date.now(),
+      remainingMap
+    };
+    this._activeTransfer = ctrl;
+    this._lastCheckpointAt = 0;
+    this._savePendingJobFromControl(ctrl);
+    this.notifyListeners('transfer_progress', this.getTransferState());
+    return { ctrl, keyedItems };
+  }
+
+  _emitTransferProgress(ctrl, force = false) {
+    if (!ctrl || this._activeTransfer !== ctrl) return;
+    const now = Date.now();
+    if (force || now - this._lastCheckpointAt >= 900) {
+      this._lastCheckpointAt = now;
+      this._savePendingJobFromControl(ctrl);
+    }
+    this.notifyListeners('transfer_progress', this.getTransferState());
+  }
+
+  _finishTransferControl(ctrl) {
+    if (!ctrl) return;
+    if (!ctrl.cancelled && ctrl.remainingMap.size === 0) {
+      this.clearPendingJob();
+    } else if (ctrl.cancelled) {
+      this.clearPendingJob();
+    } else {
+      this._savePendingJobFromControl(ctrl);
+    }
+    if (this._activeTransfer === ctrl) {
+      this._activeTransfer = null;
+      this.notifyListeners('transfer_progress', this.getTransferState());
+    }
+  }
+
+  pauseActiveTransfer() {
+    const c = this._activeTransfer;
+    if (!c || c.cancelled) return false;
+    c.paused = true;
+    this._emitTransferProgress(c, true);
+    return true;
+  }
+
+  resumeActiveTransfer() {
+    const c = this._activeTransfer;
+    if (!c || c.cancelled) return false;
+    c.paused = false;
+    const waiters = c.resumeWaiters.splice(0, c.resumeWaiters.length);
+    for (const resolve of waiters) {
+      try { resolve(); } catch (_) {}
+    }
+    this._emitTransferProgress(c, true);
+    return true;
+  }
+
+  cancelActiveTransfer() {
+    const c = this._activeTransfer;
+    if (!c) {
+      this.clearPendingJob();
+      return false;
+    }
+    c.cancelled = true;
+    c.paused = false;
+    const waiters = c.resumeWaiters.splice(0, c.resumeWaiters.length);
+    for (const resolve of waiters) {
+      try { resolve(); } catch (_) {}
+    }
+    try { c.abortController?.abort(); } catch (_) {}
+    this.clearPendingJob();
+    this._activeTransfer = null;
+    this.notifyListeners('transfer_progress', this.getTransferState());
+    return true;
+  }
+
+  async _waitIfPaused(ctrl) {
+    if (!ctrl) return;
+    if (ctrl.cancelled) {
+      const e = new Error('TRANSFER_CANCELLED');
+      e.isCancelled = true;
+      throw e;
+    }
+    while (ctrl.paused && !ctrl.cancelled) {
+      await new Promise((resolve) => ctrl.resumeWaiters.push(resolve));
+    }
+    if (ctrl.cancelled) {
+      const e = new Error('TRANSFER_CANCELLED');
+      e.isCancelled = true;
+      throw e;
+    }
+  }
+
+  async _runWithTransientRetry(fn, ctrl) {
+    let lastErr;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await this._waitIfPaused(ctrl);
+      try {
+        return await fn();
+      } catch (err) {
+        lastErr = err;
+        if (ctrl?.cancelled || err?.name === 'AbortError' || err?.isCancelled) {
+          throw err;
+        }
+        const msg = String(err?.message || '');
+        const isTransient = /\b(429|500|502|503|504)\b|network|fetch|timed out|reset/i.test(msg);
+        if (!isTransient || attempt === 1) throw err;
+        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+      }
+    }
+    throw lastErr;
+  }
+
+  async _runParallelQueue(keyedItems, concurrency, workerFn, ctrl) {
+    const limit = Math.max(1, Math.min(8, Number(concurrency) || 6));
+    let nextIdx = 0;
+    const workers = Array.from({ length: Math.min(limit, keyedItems.length) }, async () => {
+      while (nextIdx < keyedItems.length) {
+        await this._waitIfPaused(ctrl);
+        const currentIdx = nextIdx++;
+        if (currentIdx >= keyedItems.length) break;
+        const entry = keyedItems[currentIdx];
+        await workerFn(entry, currentIdx);
+      }
+    });
+    await Promise.all(workers);
+  }
+
   async uploadFilesReal(rawFiles, onProgress = null, options = {}) {
     const fileArray = Array.from(rawFiles || []);
     if (fileArray.length === 0) return [];
@@ -1755,74 +1995,112 @@ class MobileEngine {
       throw new Error(`Could not resolve ${MOBILE_FOLDER_NAME} folder`);
     }
 
+    const ownsCtrl = !options._ctrl;
+    const started = ownsCtrl
+      ? this._startTransferControl(options.mode || 'copy', fileArray)
+      : { ctrl: options._ctrl, keyedItems: fileArray.map((item, idx) => ({ item, key: options._keys?.[idx] || `k_${idx}` })) };
+    const { ctrl, keyedItems } = started;
+
+    const concurrency = Number(options.concurrency) || (this.settings?.liteMode ? 4 : 6);
     const uploadedResults = [];
     const failedResults = [];
+    let pendingSaves = 0;
+    let lastLocalFlush = Date.now();
 
-    for (let i = 0; i < fileArray.length; i++) {
-      const f = fileArray[i];
-      if (onProgress) {
-        onProgress({
-          done: i,
-          total: fileArray.length,
-          percent: Math.round((i / fileArray.length) * 100),
-          currentName: f.name || ''
-        });
-      }
-
-      try {
-        let item = null;
-        if (f instanceof File || f instanceof Blob) {
-          item = await this._uploadSingleBrowserFile(providerId, token, folderId, f, (sent, total) => {
-            if (onProgress && total > 0) {
-              const fileFrac = sent / total;
-              onProgress({
-                done: i,
-                total: fileArray.length,
-                percent: Math.min(99, Math.round(((i + fileFrac) / fileArray.length) * 100)),
-                currentName: f.name || ''
-              });
-            }
-          });
-        } else if (f && f.text && typeof f.text === 'string') {
-          const noteName = f.name || `shared_note_${Date.now()}.txt`;
-          const noteFile = typeof File === 'function'
-            ? new File([f.text], noteName, { type: 'text/plain;charset=utf-8' })
-            : Object.assign(new Blob([f.text], { type: 'text/plain;charset=utf-8' }), { name: noteName });
-          item = await this._uploadSingleBrowserFile(providerId, token, folderId, noteFile);
-        } else if (f && f.uri && typeof window !== 'undefined' && window.AuraSyncAndroid?.uploadContentUri) {
-          item = await this._uploadNativeContentUri(providerId, token, folderId, f, i);
-        } else {
-          throw new Error(`File "${f?.name || 'item'}" requires re-selection from device`);
+    const flushUploadedBatch = (force = false) => {
+      const now = Date.now();
+      if (uploadedResults.length === 0) return;
+      if (force || pendingSaves >= 6 || now - lastLocalFlush >= 1000) {
+        pendingSaves = 0;
+        lastLocalFlush = now;
+        const existingIds = new Set(this.uploadedFiles.map((x) => x.id));
+        const fresh = uploadedResults.filter((x) => !existingIds.has(x.id));
+        if (fresh.length > 0) {
+          this.saveUploadedFiles([...fresh, ...this.uploadedFiles]);
         }
+      }
+    };
 
-        if (item) {
-          uploadedResults.push(item);
-          // Save each succeeded upload immediately so partial batch progress is never lost
-          this.saveUploadedFiles([item, ...this.uploadedFiles]);
-          if (f.id) {
-            this._removeUploadFailureById(f.id);
+    try {
+      await this._runParallelQueue(keyedItems, concurrency, async ({ item: f, key }, i) => {
+        if (ctrl.cancelled) return;
+        ctrl.currentName = f?.name || '';
+        const emitProg = (pctOverride = null) => {
+          const pct = pctOverride != null ? pctOverride : Math.round((ctrl.done / Math.max(1, ctrl.total)) * 100);
+          ctrl.percent = Math.min(99, Math.max(ctrl.percent || 1, pct));
+          if (onProgress) {
+            onProgress({ done: ctrl.done, total: ctrl.total, percent: ctrl.percent, currentName: f?.name || '' });
           }
-        }
-      } catch (err) {
-        const failId = f?.id || `fail_${Date.now()}_${i}`;
-        if (f instanceof File || f instanceof Blob) {
-          this.pickedFileMap.set(failId, f);
-        }
-        const failRec = {
-          id: failId,
-          name: f?.name || `File_${i + 1}`,
-          sizeMB: f instanceof File || f instanceof Blob ? Number((f.size / 1048576).toFixed(1)) : (f?.sizeMB ?? 0),
-          type: f?.type ? this.classifyFileType(f.name, f.type) : 'doc',
-          uri: f?.uri || null,
-          text: f?.text || null,
-          provider: providerId,
-          error: err?.message || 'Upload failed',
-          failedAt: Date.now(),
-          canRetry: Boolean(f instanceof File || f instanceof Blob || f?.uri || f?.text)
+          this._emitTransferProgress(ctrl, false);
         };
-        failedResults.push(failRec);
-        this._recordUploadFailure(failRec);
-      }
+        emitProg();
+
+        try {
+          const signal = ctrl.abortController?.signal || null;
+          let item = await this._runWithTransientRetry(async () => {
+            if (f instanceof File || f instanceof Blob) {
+              return this._uploadSingleBrowserFile(providerId, token, folderId, f, (sent, total) => {
+                if (total > 0 && ctrl.total === 1) {
+                  emitProg(Math.min(99, Math.round((sent / total) * 100)));
+                }
+              }, signal);
+            }
+            if (f && f.text && typeof f.text === 'string') {
+              const noteName = f.name || `shared_note_${Date.now()}.txt`;
+              const noteFile = typeof File === 'function'
+                ? new File([f.text], noteName, { type: 'text/plain;charset=utf-8' })
+                : Object.assign(new Blob([f.text], { type: 'text/plain;charset=utf-8' }), { name: noteName });
+              return this._uploadSingleBrowserFile(providerId, token, folderId, noteFile, null, signal);
+            }
+            if (f && f.uri && typeof window !== 'undefined' && window.AuraSyncAndroid?.uploadContentUri) {
+              return this._uploadNativeContentUri(providerId, token, folderId, f, i, signal);
+            }
+            throw new Error(`File "${f?.name || 'item'}" requires re-selection from device`);
+          }, ctrl);
+
+          if (item) {
+            uploadedResults.push(item);
+            ctrl.done += 1;
+            if (ownsCtrl) ctrl.remainingMap.delete(key);
+            pendingSaves += 1;
+            if (f.id) this._removeUploadFailureById(f.id);
+            if (typeof options.onItemUploaded === 'function') {
+              await options.onItemUploaded(item, f, key);
+            }
+            flushUploadedBatch(false);
+            emitProg(Math.round((ctrl.done / Math.max(1, ctrl.total)) * 100));
+          }
+        } catch (err) {
+          if (ctrl.cancelled || err?.isCancelled || err?.name === 'AbortError') return;
+          const failId = f?.id || `fail_${Date.now()}_${i}`;
+          if (f instanceof File || f instanceof Blob) {
+            this.pickedFileMap.set(failId, f);
+          }
+          const failRec = {
+            id: failId,
+            name: f?.name || `File_${i + 1}`,
+            sizeMB: f instanceof File || f instanceof Blob ? Number((f.size / 1048576).toFixed(1)) : (f?.sizeMB ?? 0),
+            type: f?.type ? this.classifyFileType(f.name, f.type) : 'doc',
+            uri: f?.uri || null,
+            text: f?.text || null,
+            provider: providerId,
+            error: err?.message || 'Upload failed',
+            failedAt: Date.now(),
+            canRetry: Boolean(f instanceof File || f instanceof Blob || f?.uri || f?.text)
+          };
+          failedResults.push(failRec);
+          this._recordUploadFailure(failRec);
+        }
+      }, ctrl);
+    } finally {
+      flushUploadedBatch(true);
+      if (ownsCtrl) this._finishTransferControl(ctrl);
+    }
+
+    if (ctrl.cancelled) {
+      const e = new Error('TRANSFER_CANCELLED');
+      e.isCancelled = true;
+      throw e;
     }
 
     if (onProgress) {
@@ -2020,20 +2298,43 @@ class MobileEngine {
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
 
-  async downloadAllCloudFiles(onProgress = null) {
-    const files = this.uploadedFiles || [];
+  async downloadAllCloudFiles(onProgress = null, subsetFiles = null) {
+    const files = Array.isArray(subsetFiles) && subsetFiles.length > 0 ? subsetFiles : (this.uploadedFiles || []);
     if (files.length === 0) return 0;
+
+    const { ctrl, keyedItems } = this._startTransferControl('restore', files);
     let succeeded = 0;
     let lastErr = null;
-    for (let i = 0; i < files.length; i++) {
-      if (onProgress) onProgress(Math.round(((i + 0.5) / files.length) * 100));
-      try {
-        await this.downloadCloudFile(files[i]);
-        succeeded++;
-      } catch (err) {
-        lastErr = err;
-      }
+    try {
+      await this._runParallelQueue(keyedItems, 4, async ({ item: file, key }) => {
+        if (ctrl.cancelled) return;
+        ctrl.currentName = file?.name || '';
+        ctrl.percent = Math.min(99, Math.max(1, Math.round((ctrl.done / Math.max(1, ctrl.total)) * 100)));
+        if (onProgress) onProgress(ctrl.percent);
+        this._emitTransferProgress(ctrl, false);
+        try {
+          await this._runWithTransientRetry(() => this.downloadCloudFile(file), ctrl);
+          succeeded++;
+          ctrl.done++;
+          ctrl.remainingMap.delete(key);
+          ctrl.percent = Math.min(99, Math.round((ctrl.done / Math.max(1, ctrl.total)) * 100));
+          if (onProgress) onProgress(ctrl.percent);
+          this._emitTransferProgress(ctrl, false);
+        } catch (err) {
+          if (err?.isCancelled || err?.name === 'AbortError') return;
+          lastErr = err;
+        }
+      }, ctrl);
+    } finally {
+      this._finishTransferControl(ctrl);
     }
+
+    if (ctrl.cancelled) {
+      const e = new Error('TRANSFER_CANCELLED');
+      e.isCancelled = true;
+      throw e;
+    }
+
     if (onProgress) onProgress(100);
     if (succeeded === 0 && lastErr) {
       throw lastErr;
@@ -2117,6 +2418,7 @@ class MobileEngine {
       };
     }
 
+    const { ctrl, keyedItems } = this._startTransferControl('move', sourceList);
     let uploadedCount = 0;
     let deletedCount = 0;
     let freedBytes = 0;
@@ -2124,51 +2426,66 @@ class MobileEngine {
     let failedCount = 0;
     let needsAllFilesAccess = false;
 
-    for (let i = 0; i < sourceList.length; i++) {
-      const entry = sourceList[i];
-      const entrySizeBytes = entry instanceof File || entry instanceof Blob
-        ? entry.size
-        : Number(entry?.sizeBytes || Math.round((Number(entry?.sizeMB) || 0) * 1048576));
+    try {
+      await this.uploadFilesReal(sourceList, (prog) => {
+        if (onProgress) {
+          onProgress({
+            ...prog,
+            deletedCount,
+            freedMB: Number((freedBytes / 1048576).toFixed(1))
+          });
+        }
+      }, {
+        ...options,
+        mode: 'move',
+        _ctrl: ctrl,
+        _keys: keyedItems.map((k) => k.key),
+        onItemUploaded: async (rec, entry, key) => {
+          const entrySizeBytes = entry instanceof File || entry instanceof Blob
+            ? entry.size
+            : Number(entry?.sizeBytes || Math.round((Number(entry?.sizeMB) || 0) * 1048576));
 
-      try {
-        const uploaded = await this.uploadFilesReal([entry], (subProg) => {
-          if (onProgress) {
-            const subFrac = Math.min(1, Math.max(0, Number(subProg?.percent || 0) / 100));
-            onProgress({
-              done: i,
-              total: sourceList.length,
-              percent: Math.min(99, Math.round(((i + subFrac) / sourceList.length) * 100)),
-              currentName: entry?.name || subProg?.currentName || '',
-              deletedCount,
-              freedMB: Number((freedBytes / 1048576).toFixed(1))
-            });
+          if (!rec || rec.status !== 'synced' || !rec.cloudFileId) {
+            failedCount++;
+            return;
           }
-        }, options);
+          uploadedCount++;
+          uploadedBytes += entrySizeBytes;
+          ctrl.remainingMap.delete(key);
 
-        const rec = Array.isArray(uploaded) && uploaded[0];
-        if (!rec || rec.status !== 'synced' || !rec.cloudFileId) {
-          failedCount++;
-          continue;
+          if (hasNativeDelete && (entry?.uri || entry?.filePath)) {
+            try {
+              const delRaw = window.AuraSyncAndroid.deleteLocalItem(entry.uri || '', entry.filePath || '');
+              const delRes = JSON.parse(delRaw || '{}');
+              if (delRes.deleted) {
+                deletedCount++;
+                freedBytes += entrySizeBytes;
+                ctrl.freedBytes = freedBytes;
+              } else if (delRes.needsAllFilesAccess) {
+                needsAllFilesAccess = true;
+              }
+            } catch (_) {}
+          }
         }
-
-        uploadedCount++;
-        uploadedBytes += entrySizeBytes;
-
-        if (hasNativeDelete && (entry?.uri || entry?.filePath)) {
-          try {
-            const delRaw = window.AuraSyncAndroid.deleteLocalItem(entry.uri || '', entry.filePath || '');
-            const delRes = JSON.parse(delRaw || '{}');
-            if (delRes.deleted) {
-              deletedCount++;
-              freedBytes += entrySizeBytes;
-            } else if (delRes.needsAllFilesAccess) {
-              needsAllFilesAccess = true;
-            }
-          } catch (_) {}
-        }
-      } catch (_) {
-        failedCount++;
+      });
+    } catch (err) {
+      if (err?.isCancelled || ctrl.cancelled) {
+        return {
+          cancelled: true,
+          uploadedCount,
+          deletedCount,
+          freedBytes,
+          freedMB: Number((freedBytes / 1048576).toFixed(1)),
+          uploadedMB: Number((uploadedBytes / 1048576).toFixed(1)),
+          failedCount,
+          needsAllFilesAccess,
+          manualCleanupRequired: !hasNativeDelete
+        };
       }
+      if (uploadedCount === 0) throw err;
+      failedCount = Math.max(failedCount, sourceList.length - uploadedCount);
+    } finally {
+      this._finishTransferControl(ctrl);
     }
 
     if (onProgress) {
@@ -2193,6 +2510,33 @@ class MobileEngine {
       needsAllFilesAccess,
       manualCleanupRequired: !hasNativeDelete || (uploadedCount > 0 && deletedCount === 0)
     };
+  }
+
+  async resumeInterruptedJob(onProgress = null) {
+    const job = this.getInterruptedJob();
+    if (!job || !Array.isArray(job.remainingItems) || job.remainingItems.length === 0) {
+      this.clearPendingJob();
+      return { empty: true };
+    }
+    if (job.mode === 'restore') {
+      const count = await this.downloadAllCloudFiles(onProgress, job.remainingItems);
+      return { resumed: true, mode: 'restore', count };
+    }
+    const hasNativeOrCloudHandle = job.remainingItems.every((it) => Boolean(it.uri || it.text));
+    if (!hasNativeOrCloudHandle) {
+      return {
+        requiresManualPick: true,
+        mode: job.mode,
+        remainingCount: job.remainingItems.length,
+        totalCount: job.totalCount
+      };
+    }
+    if (job.mode === 'move') {
+      const res = await this.moveAndFreeSpace(job.remainingItems, onProgress);
+      return { resumed: true, mode: 'move', ...res };
+    }
+    const uploaded = await this.uploadFilesReal(job.remainingItems, onProgress);
+    return { resumed: true, mode: 'copy', uploadedCount: uploaded.length };
   }
 
   async freeSpaceCleanup() {
@@ -2442,7 +2786,7 @@ class MobileEngine {
         : 'Tap to download and install the latest update';
 
       let sent = false;
-      if (this.settings?.updateNotifications !== false) {
+      if (this.settings?.updateNotifications !== false && this.settings?.permissions?.notifications !== false) {
         if (typeof window !== 'undefined' && window.AuraSyncAndroid?.showUpdateNotification) {
           window.AuraSyncAndroid.showUpdateNotification(title, body);
           sent = true;
@@ -2649,6 +2993,16 @@ class MobileEngine {
   }
 
   // ─── Notifications & Permissions ─────────────────────────────────────────────
+
+  setNotificationsEnabled(enabled) {
+    const next = Boolean(enabled);
+    const updatedPerms = {
+      ...(this.settings.permissions || {}),
+      notifications: next
+    };
+    this.saveSettings({ permissions: updatedPerms });
+    return updatedPerms;
+  }
 
   async notifyTransferComplete(title = 'AuraSync', body = '') {
     try {
