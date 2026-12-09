@@ -26,26 +26,9 @@ const HomeIcon = ({ active }) => (
   </svg>
 );
 
-const BackupIcon = ({ active }) => (
-  <svg viewBox="0 0 24 24" width="22" height="22" fill={active ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-    <circle cx="12" cy="13" r="4" fill={active ? 'var(--m-bg-surface)' : 'none'} />
-  </svg>
-);
-
 const FilesIcon = ({ active }) => (
   <svg viewBox="0 0 24 24" width="22" height="22" fill={active ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-  </svg>
-);
-
-const ShareTabIcon = ({ active }) => (
-  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth={active ? '2.3' : '2'} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <circle cx="18" cy="5" r="3" fill={active ? 'currentColor' : 'none'} />
-    <circle cx="6" cy="12" r="3" fill={active ? 'currentColor' : 'none'} />
-    <circle cx="18" cy="19" r="3" fill={active ? 'currentColor' : 'none'} />
-    <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
-    <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
   </svg>
 );
 
@@ -87,7 +70,7 @@ function getExpectedPinLength() {
 }
 
 export default function MobileApp({
-  version = '1.0.74',
+  version = '1.0.75',
   onSwitchToDesktop,
 }) {
   const { language, setLanguage } = useTranslation();
@@ -563,9 +546,7 @@ export default function MobileApp({
 
   const tabs = [
     { id: 'home',     ar: 'الرئيسية',  en: 'Home',     Icon: HomeIcon },
-    { id: 'backup',   ar: 'النسخ',     en: 'Backup',   Icon: BackupIcon },
-    { id: 'files',    ar: 'الملفات',   en: 'Files',    Icon: FilesIcon },
-    { id: 'share',    ar: 'المشاركة',  en: 'Share',    Icon: ShareTabIcon, badge: stagedCount },
+    { id: 'files',    ar: 'ملفاتي',    en: 'My Files', Icon: FilesIcon, badge: stagedCount },
     { id: 'settings', ar: 'الإعدادات', en: 'Settings', Icon: SettingsIcon },
   ];
 
@@ -1026,6 +1007,32 @@ export default function MobileApp({
               className={activeTab === 'share' && !liteMode ? 'm-fade-in' : undefined}
               style={{ display: activeTab === 'share' ? 'block' : 'none', contain: 'layout style' }}
             >
+              {activeTab === 'share' && (
+                <div style={{ marginBottom: 10, display: 'flex', justifyContent: 'flex-start' }}>
+                  <button
+                    type="button"
+                    onClick={() => handleTabChange('home')}
+                    className="m-press m-touch-target"
+                    style={{
+                      minHeight: 40,
+                      padding: '6px 12px',
+                      borderRadius: 12,
+                      border: '1px solid var(--m-border-subtle)',
+                      background: 'var(--m-bg-surface)',
+                      color: 'var(--m-text-primary)',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span>←</span>
+                    <span>{mt(isRtl, 'العودة للرئيسية', 'Back Home')}</span>
+                  </button>
+                </div>
+              )}
               <MobileShareReceiver {...childProps} />
             </div>
           )}

@@ -5,9 +5,7 @@ import {
   MobileButton,
   MobileCard,
   MobileCloudIcon,
-  MobileEmptyState,
   MobileProgressBar,
-  MobileSectionLabel,
   MobileStatusPill,
   mt,
   triggerHaptic,
@@ -20,16 +18,8 @@ const CLOUD_OPTIONS = [
   { id: 'dropbox', icon: 'dropbox', label: 'Dropbox', shortLabel: 'Dropbox' },
 ];
 
-function formatTotalSize(files) {
-  const totalMB = (files || []).reduce((sum, f) => sum + (Number(f.sizeMB) || 0), 0);
-  if (totalMB >= 1024) {
-    return `${(totalMB / 1024).toFixed(2)} GB`;
-  }
-  return `${totalMB.toFixed(1)} MB`;
-}
-
 export default function MobileHome({
-  version = '1.0.74',
+  version = '1.0.75',
   theme = 'dark',
   isDark: isDarkProp,
   liteMode: liteModeProp,
@@ -73,14 +63,23 @@ export default function MobileHome({
   const [folderCheckError, setFolderCheckError] = useState('');
   const [lastCheckedProvider, setLastCheckedProvider] = useState(null);
 
-  // Gallery / Files Backup state
+  // Gallery / Files Backup & Move state
   const [isBackingUpGallery, setIsBackingUpGallery] = useState(false);
   const [galleryProgress, setGalleryProgress] = useState(0);
   const [galleryCurrentFile, setGalleryCurrentFile] = useState('');
   const [galleryDone, setGalleryDone] = useState(false);
   const [galleryStats, setGalleryStats] = useState({ photos: 0, videos: 0, total: 0 });
+  const [transferMode, setTransferMode] = useState('copy'); // 'copy' | 'move'
+  const [moveResult, setMoveResult] = useState(null);
+  const [showMoveSheet, setShowMoveSheet] = useState(false);
+  const [showCopySheet, setShowCopySheet] = useState(false);
+  const [showAccountsSheet, setShowAccountsSheet] = useState(false);
+  const [deviceScan, setDeviceScan] = useState(null);
+  const [storageInfo, setStorageInfo] = useState(() => mobileEngine.getDeviceStorageInfo?.() || { nativeSupported: false });
   const [isRetryingFailures, setIsRetryingFailures] = useState(false);
   const [desktopPreviewNotice, setDesktopPreviewNotice] = useState('');
+  const transferModeRef = useRef('copy');
+  const runtimeInfo = useMemo(() => mobileEngine.getPlatformRuntime?.() || {}, []);
 
   useEffect(() => {
     if (typeof isOnlineProp === 'boolean') {
@@ -234,8 +233,11 @@ export default function MobileHome({
     const fileArray = Array.from(selected);
     const photos = fileArray.filter((f) => f.type?.startsWith('image/')).length;
     const videos = fileArray.filter((f) => f.type?.startsWith('video/')).length;
+    const activeMode = transferModeRef.current || 'copy';
 
     triggerHaptic(25);
+    setTransferMode(activeMode);
+    setMoveResult(null);
     setIsBackingUpGallery(true);
     setGalleryDone(false);
     setFolderCheckError('');
@@ -244,20 +246,29 @@ export default function MobileHome({
     setGalleryCurrentFile(fileArray[0]?.name || '');
 
     try {
-      await mobileEngine.uploadFilesReal(fileArray, (prog) => {
-        setGalleryProgress(Math.max(2, prog?.percent || 0));
-        if (prog?.currentName) setGalleryCurrentFile(prog.currentName);
-      });
+      if (activeMode === 'move') {
+        const res = await mobileEngine.moveAndFreeSpace(fileArray, (prog) => {
+          setGalleryProgress(Math.max(2, prog?.percent || 0));
+          if (prog?.currentName) setGalleryCurrentFile(prog.currentName);
+        });
+        setMoveResult(res);
+        setStorageInfo(mobileEngine.getDeviceStorageInfo?.() || { nativeSupported: false });
+      } else {
+        await mobileEngine.uploadFilesReal(fileArray, (prog) => {
+          setGalleryProgress(Math.max(2, prog?.percent || 0));
+          if (prog?.currentName) setGalleryCurrentFile(prog.currentName);
+        });
+      }
       setGalleryProgress(100);
-      setGalleryCurrentFile(mt(isRtl, '✓ اكتمل النقل بنجاح', '✓ Transfer complete'));
+      setGalleryCurrentFile(mt(isRtl, '✓ اكتملت العملية بنجاح', '✓ Transfer complete'));
       triggerHaptic(50);
       setGalleryDone(true);
       if (notifyToast) {
         notifyToast(
           mt(
             isRtl,
-            `✓ تم رفع ${fileArray.length.toLocaleString()} ملف إلى ${AURASYNC_MOBILE_FOLDER}`,
-            `✓ Uploaded ${fileArray.length.toLocaleString()} file(s) to ${AURASYNC_MOBILE_FOLDER}`
+            `✓ تم حفظ ${fileArray.length.toLocaleString()} ملف بنجاح في ${AURASYNC_MOBILE_FOLDER}`,
+            `✓ Saved ${fileArray.length.toLocaleString()} file(s) to ${AURASYNC_MOBILE_FOLDER}`
           ),
           'success'
         );
@@ -273,16 +284,104 @@ export default function MobileHome({
       }
     } finally {
       setIsBackingUpGallery(false);
+      transferModeRef.current = 'copy';
       if (e.target) e.target.value = '';
     }
   }, [accounts, isRtl, notifyToast]);
+
+  const executeNativeFullBatch = useCallback(async (mode) => {
+    if (!accounts || accounts.length === 0) {
+      setAddSheetError('');
+      setShowAddModal(true);
+      return;
+    }
+    setShowMoveSheet(false);
+    setShowCopySheet(false);
+    triggerHaptic(28);
+    setTransferMode(mode);
+    setMoveResult(null);
+    setIsBackingUpGallery(true);
+    setGalleryDone(false);
+    setFolderCheckError('');
+    setGalleryProgress(2);
+    setGalleryCurrentFile(mt(isRtl, 'جاري فحص المعرض وملفات الجهاز...', 'Scanning device gallery & files...'));
+
+    try {
+      const scan = mobileEngine.scanDeviceMediaAndFiles();
+      if (!scan.permissionGranted) {
+        setIsBackingUpGallery(false);
+        if (window.AuraSyncAndroid?.requestStoragePermissions) {
+          window.AuraSyncAndroid.requestStoragePermissions();
+        }
+        if (notifyToast) {
+          notifyToast(mt(isRtl, 'يرجى منح صلاحية الوصول للصور والملفات أولاً', 'Please grant storage & media permissions first'), 'warn');
+        }
+        return;
+      }
+      const items = scan.items || [];
+      if (items.length === 0) {
+        setIsBackingUpGallery(false);
+        if (notifyToast) {
+          notifyToast(mt(isRtl, 'لم يتم العثور على صور أو ملفات جديدة على الهاتف', 'No local media or files found on device'), 'info');
+        }
+        return;
+      }
+
+      const photos = items.filter((it) => it.type === 'image').length;
+      const videos = items.filter((it) => it.type === 'video').length;
+      setGalleryStats({ photos, videos, total: items.length });
+
+      if (mode === 'move') {
+        const res = await mobileEngine.moveAndFreeSpace(items, (prog) => {
+          setGalleryProgress(Math.max(2, prog?.percent || 0));
+          if (prog?.currentName) setGalleryCurrentFile(prog.currentName);
+        });
+        setMoveResult(res);
+      } else {
+        await mobileEngine.uploadFilesReal(items, (prog) => {
+          setGalleryProgress(Math.max(2, prog?.percent || 0));
+          if (prog?.currentName) setGalleryCurrentFile(prog.currentName);
+        });
+      }
+
+      setStorageInfo(mobileEngine.getDeviceStorageInfo?.() || { nativeSupported: false });
+      setGalleryProgress(100);
+      setGalleryCurrentFile(mt(isRtl, '✓ اكتملت العملية بنجاح', '✓ Complete'));
+      triggerHaptic(50);
+      setGalleryDone(true);
+    } catch (err) {
+      setGalleryDone(false);
+      setUploadFailures([...(mobileEngine.uploadFailures || [])]);
+      if (notifyToast) {
+        notifyToast(err?.message || mt(isRtl, 'تعذر إتمام النقل السحابي', 'Cloud transfer failed'), 'warn');
+      }
+    } finally {
+      setIsBackingUpGallery(false);
+    }
+  }, [accounts, isRtl, notifyToast]);
+
+  const handleOpenMoveAndFreeSpace = useCallback(() => {
+    triggerHaptic(22);
+    if (!accounts || accounts.length === 0) {
+      if (notifyToast) {
+        notifyToast(mt(isRtl, '⚠️ اربط حساب Google Drive أو OneDrive أولاً', '⚠️ Connect a cloud account first'), 'warn');
+      }
+      setAddSheetError('');
+      setShowAddModal(true);
+      return;
+    }
+    if (runtimeInfo.isAndroidNative) {
+      setDeviceScan(mobileEngine.scanDeviceMediaAndFiles());
+    }
+    setShowMoveSheet(true);
+  }, [accounts, isRtl, notifyToast, runtimeInfo.isAndroidNative]);
 
   const handleStartGalleryBackup = useCallback(() => {
     triggerHaptic(25);
     if (!accounts || accounts.length === 0) {
       if (notifyToast) {
         notifyToast(
-          mt(isRtl, '⚠️ أضف حساباً سحابياً أولاً قبل نقل المعرض', '⚠️ Please connect a cloud account first'),
+          mt(isRtl, '⚠️ أضف حساباً سحابياً أولاً قبل النسخ', '⚠️ Please connect a cloud account first'),
           'warn'
         );
       }
@@ -290,10 +389,13 @@ export default function MobileHome({
       setShowAddModal(true);
       return;
     }
-    galleryInputRef.current?.click();
-  }, [accounts, isRtl, notifyToast]);
+    if (runtimeInfo.isAndroidNative) {
+      setDeviceScan(mobileEngine.scanDeviceMediaAndFiles());
+    }
+    setShowCopySheet(true);
+  }, [accounts, isRtl, notifyToast, runtimeInfo.isAndroidNative]);
 
-  const handleStartAnyFilesUpload = useCallback(() => {
+  const handleStartAnyFilesUpload = useCallback((mode = 'copy') => {
     triggerHaptic(20);
     if (!accounts || accounts.length === 0) {
       if (notifyToast) {
@@ -306,8 +408,24 @@ export default function MobileHome({
       setShowAddModal(true);
       return;
     }
+    transferModeRef.current = mode;
+    setShowMoveSheet(false);
+    setShowCopySheet(false);
     anyFilesInputRef.current?.click();
   }, [accounts, isRtl, notifyToast]);
+
+  const handleCopyIosLink = useCallback(async () => {
+    triggerHaptic(18);
+    const link = `${mobileEngine.getPlatformRuntime?.().pwaUrl || 'https://samer20032020-dev.github.io/aurasync/mobile/'}?mobile=1`;
+    try {
+      await navigator.clipboard.writeText(link);
+      if (notifyToast) {
+        notifyToast(mt(isRtl, '✓ تم نسخ رابط الآيفون والويب', '✓ iPhone & Web link copied'), 'success');
+      }
+    } catch (_) {
+      window.open(link, '_blank', 'noopener');
+    }
+  }, [isRtl, notifyToast]);
 
   const handleRetryFailed = async () => {
     if (isRetryingFailures) return;
@@ -468,7 +586,6 @@ export default function MobileHome({
     () => (accounts || []).find((a) => a.id === settings.selectedCloud) || accounts?.[0] || null,
     [accounts, settings.selectedCloud]
   );
-  const totalSizeLabel = useMemo(() => formatTotalSize(uploadedFiles), [uploadedFiles]);
 
   const heroStatus = !isOnline
     ? { tone: 'warning', label: mt(isRtl, 'أوفلاين', 'Offline') }
@@ -506,362 +623,360 @@ export default function MobileHome({
         onChange={handleSelectedFilesUpload}
       />
 
-      {/* ─── SECTION 1: HERO CLOUD DASHBOARD CARD ─── */}
-      <MobileCard hero padding="18px">
-        {/* Header Row */}
-        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, marginBottom: 14 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: 1 }}>
+      {/* ─── SECTION 1: COMPACT CLOUD ACCOUNT STRIP ─── */}
+      <MobileCard padding="12px 14px">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
             <div
               style={{
-                width: 46,
-                height: 46,
-                borderRadius: 14,
-                background: 'var(--m-accent-grad)',
-                color: '#ffffff',
+                width: 40,
+                height: 40,
+                borderRadius: 12,
+                background: hasAccounts ? 'var(--m-bg-surface-2)' : 'var(--m-accent-soft)',
+                border: `1px solid ${hasAccounts ? 'var(--m-border-subtle)' : 'var(--m-accent-border)'}`,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 flexShrink: 0,
-                boxShadow: 'var(--m-shadow-cta)',
               }}
             >
-              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-                <circle cx="12" cy="13" r="4" />
-              </svg>
+              {activeAccount ? (
+                <MobileCloudIcon provider={activeAccount.provider} size={21} />
+              ) : (
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="var(--m-accent)" strokeWidth="2.1" aria-hidden="true">
+                  <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" />
+                </svg>
+              )}
             </div>
-
             <div style={{ minWidth: 0, flex: 1, textAlign: 'start' }}>
-              <div style={{ fontSize: 16, fontWeight: 800, color: 'var(--m-text-primary)', lineHeight: 1.3 }}>
-                {mt(isRtl, 'النسخ السحابي السريع', 'Quick Cloud Backup')}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 13.5, fontWeight: 800, color: 'var(--m-text-primary)' }}>
+                  {activeAccount ? (activeAccount.label || activeCloudLabel) : mt(isRtl, 'اربط حسابك السحابي', 'Connect Your Cloud')}
+                </span>
+                <MobileStatusPill tone={heroStatus.tone} dot>
+                  {heroStatus.label}
+                </MobileStatusPill>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+              <div
+                dir="ltr"
+                style={{
+                  fontSize: 11.5,
+                  color: 'var(--m-text-secondary)',
+                  marginTop: 2,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  textAlign: isRtl ? 'right' : 'left',
+                }}
+              >
+                {activeAccount
+                  ? `${activeAccount.email}${storageInfo.nativeSupported && storageInfo.freeGB ? ` • ${mt(isRtl, `مساحة حرة ${storageInfo.freeGB} GB`, `${storageInfo.freeGB} GB free`)}` : ''}`
+                  : mt(isRtl, 'Google Drive / OneDrive / Dropbox', 'Google Drive / OneDrive / Dropbox')}
+              </div>
+            </div>
+          </div>
+
+          <MobileButton
+            variant={hasAccounts ? 'secondary' : 'primary'}
+            onClick={() => {
+              triggerHaptic(15);
+              if (hasAccounts) setShowAccountsSheet(true);
+              else openAddCloudSheet();
+            }}
+          >
+            {hasAccounts ? mt(isRtl, 'الحسابات', 'Accounts') : mt(isRtl, 'ربط الآن', 'Connect')}
+          </MobileButton>
+        </div>
+
+        {ensuringFolderProvider && (
+          <div style={{ marginTop: 10, fontSize: 11.5, fontWeight: 700, color: 'var(--m-accent)', textAlign: 'start' }}>
+            {mt(isRtl, `جاري تجهيز مجلد ${AURASYNC_MOBILE_FOLDER}...`, `Preparing ${AURASYNC_MOBILE_FOLDER}…`)}
+          </div>
+        )}
+
+        {folderCheckError && !ensuringFolderProvider && (
+          <div style={{ marginTop: 10, fontSize: 11.5, fontWeight: 600, color: 'var(--m-danger)', textAlign: 'start' }}>
+            {folderCheckError}
+          </div>
+        )}
+      </MobileCard>
+
+      {/* ─── ACTIVE PROGRESS OR RESULT BANNER ─── */}
+      {(isBackingUpGallery || (galleryDone && !isBackingUpGallery)) && (
+        <MobileCard
+          padding="14px"
+          style={galleryDone && !isBackingUpGallery ? {
+            background: 'var(--m-success-soft)',
+            borderColor: 'var(--m-success-border)',
+          } : undefined}
+        >
+          {isBackingUpGallery ? (
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 8 }}>
                 <span
                   dir="ltr"
                   style={{
-                    fontSize: 11,
+                    flex: 1,
+                    minWidth: 0,
+                    fontSize: 12,
                     fontWeight: 700,
-                    fontFamily: "'JetBrains Mono', ui-monospace, monospace",
-                    color: 'var(--m-accent)',
-                    background: 'var(--m-accent-soft)',
-                    border: '1px solid var(--m-accent-border)',
-                    padding: '2px 8px',
-                    borderRadius: 999,
+                    color: 'var(--m-text-primary)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    textAlign: 'start',
                   }}
                 >
-                  {AURASYNC_MOBILE_FOLDER}
+                  {transferMode === 'move'
+                    ? mt(isRtl, `جاري النقل والمسح: ${galleryCurrentFile}`, `Moving: ${galleryCurrentFile}`)
+                    : galleryCurrentFile}
                 </span>
-                <span
-                  className="m-tabular"
-                  dir="ltr"
-                  style={{ fontSize: 11, fontWeight: 600, color: 'var(--m-text-muted)' }}
-                >
-                  v{version}
+                <span className="m-tabular" dir="ltr" style={{ fontSize: 13, fontWeight: 800, color: 'var(--m-accent)' }}>
+                  {galleryProgress}%
                 </span>
               </div>
+              <MobileProgressBar value={galleryProgress} tone="accent" height={8} />
             </div>
-          </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, textAlign: 'start' }}>
+              <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--m-success)', lineHeight: 1.5 }}>
+                {transferMode === 'move' && moveResult
+                  ? (moveResult.deletedCount > 0
+                    ? mt(
+                        isRtl,
+                        `✓ تم نقل ${moveResult.uploadedCount} ملف إلى Drive ومسح ${moveResult.deletedCount} من الهاتف — وفّرت ${moveResult.freedMB} MB!`,
+                        `✓ Moved ${moveResult.uploadedCount} file(s) & deleted ${moveResult.deletedCount} locally — freed ${moveResult.freedMB} MB!`
+                      )
+                    : mt(
+                        isRtl,
+                        `✓ تم حفظ ${moveResult.uploadedCount} ملف (${moveResult.uploadedMB} MB) بأمان في Drive. يمكنك الآن حذفها من تطبيق الصور لتوفير المساحة.`,
+                        `✓ Saved ${moveResult.uploadedCount} file(s) (${moveResult.uploadedMB} MB) to Drive. You may now remove them from Photos to free space.`
+                      ))
+                  : mt(
+                      isRtl,
+                      `✓ تم نسخ ${galleryStats.total.toLocaleString()} ملف بأمان إلى ${AURASYNC_MOBILE_FOLDER} (باقية أيضاً على هاتفك)`,
+                      `✓ Copied ${galleryStats.total.toLocaleString()} file(s) to ${AURASYNC_MOBILE_FOLDER} (kept on device too)`
+                    )}
+              </div>
 
-          <div style={{ flexShrink: 0 }}>
-            <MobileStatusPill tone={heroStatus.tone} dot>
-              {heroStatus.label}
-            </MobileStatusPill>
-          </div>
-        </div>
+              {moveResult?.needsAllFilesAccess && window.AuraSyncAndroid?.requestAllFilesPermission && (
+                <MobileButton
+                  variant="secondary"
+                  fullWidth
+                  onClick={() => window.AuraSyncAndroid.requestAllFilesPermission()}
+                >
+                  {mt(isRtl, 'تفعيل صلاحية المسح التلقائي لكل الملفات', 'Enable All-Files Auto Cleanup Permission')}
+                </MobileButton>
+              )}
 
-        {/* Telemetry Strip */}
-        <div
+              {onNavigateTab && (
+                <MobileButton variant="secondary" fullWidth onClick={() => onNavigateTab('files')}>
+                  {mt(isRtl, 'عرض ملفاتي في السحابة', 'View in My Files')}
+                </MobileButton>
+              )}
+            </div>
+          )}
+        </MobileCard>
+      )}
+
+      {/* ─── SECTION 2: THE 3 CORE HERO BUTTONS ─── */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {/* HERO BUTTON 1: Move Gallery & All Files to Drive + Free Space */}
+        <button
+          type="button"
+          disabled={isBackingUpGallery}
+          onClick={handleOpenMoveAndFreeSpace}
+          className="m-card m-press"
           style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-            gap: 8,
-            marginBottom: 14,
+            width: '100%',
+            padding: '18px 16px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 14,
+            textAlign: 'start',
+            cursor: isBackingUpGallery ? 'wait' : 'pointer',
+            background: isDark
+              ? 'linear-gradient(135deg, rgba(245, 158, 11, 0.14), rgba(244, 63, 94, 0.10))'
+              : 'linear-gradient(135deg, #FFF7ED, #FFF1F2)',
+            border: '1.5px solid rgba(245, 158, 11, 0.38)',
           }}
         >
           <div
             style={{
-              padding: '10px 8px',
-              borderRadius: 'var(--m-r-control)',
-              background: 'var(--m-bg-surface-2)',
-              border: '1px solid var(--m-border-subtle)',
-              textAlign: 'center',
-              minWidth: 0,
-            }}
-          >
-            <div className="m-tabular" style={{ fontSize: 15, fontWeight: 800, color: 'var(--m-text-primary)', lineHeight: 1.25 }}>
-              {uploadedFiles.length.toLocaleString()}
-            </div>
-            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--m-text-muted)', marginTop: 3 }}>
-              {mt(isRtl, 'ملف محفوظ', 'Files')}
-            </div>
-          </div>
-
-          <div
-            style={{
-              padding: '10px 8px',
-              borderRadius: 'var(--m-r-control)',
-              background: 'var(--m-bg-surface-2)',
-              border: '1px solid var(--m-border-subtle)',
-              textAlign: 'center',
-              minWidth: 0,
-            }}
-          >
-            <div
-              dir="ltr"
-              className="m-tabular"
-              style={{
-                fontSize: 15,
-                fontWeight: 800,
-                color: 'var(--m-accent)',
-                lineHeight: 1.25,
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              {totalSizeLabel}
-            </div>
-            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--m-text-muted)', marginTop: 3 }}>
-              {mt(isRtl, 'السعة المرفوعة', 'Uploaded')}
-            </div>
-          </div>
-
-          <div
-            style={{
-              padding: '10px 8px',
-              borderRadius: 'var(--m-r-control)',
-              background: 'var(--m-bg-surface-2)',
-              border: '1px solid var(--m-border-subtle)',
-              textAlign: 'center',
-              minWidth: 0,
-            }}
-          >
-            <div
-              style={{
-                fontSize: 13.5,
-                fontWeight: 800,
-                color: hasAccounts ? 'var(--m-success)' : 'var(--m-text-secondary)',
-                lineHeight: 1.35,
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              {activeCloudLabel}
-            </div>
-            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--m-text-muted)', marginTop: 3 }}>
-              {mt(isRtl, 'الوجهة النشطة', 'Active Cloud')}
-            </div>
-          </div>
-        </div>
-
-        {/* ensureCloudFolder Loading Indicator */}
-        {ensuringFolderProvider && (
-          <div
-            role="status"
-            style={{
+              width: 52,
+              height: 52,
+              borderRadius: 16,
+              background: 'linear-gradient(135deg, #F59E0B, #EF4444)',
+              color: '#ffffff',
               display: 'flex',
               alignItems: 'center',
-              gap: 10,
-              padding: '10px 12px',
-              borderRadius: 'var(--m-r-control)',
-              background: 'var(--m-accent-soft)',
-              border: '1px solid var(--m-accent-border)',
-              marginBottom: 12,
+              justifyContent: 'center',
+              flexShrink: 0,
+              boxShadow: '0 8px 20px rgba(245, 158, 11, 0.28)',
             }}
           >
-            <svg
-              viewBox="0 0 24 24"
-              width="16"
-              height="16"
-              fill="none"
-              stroke="var(--m-accent)"
-              strokeWidth="2.4"
-              className="m-spin"
-              aria-hidden="true"
-            >
-              <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+            <svg viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 3v12" />
+              <polyline points="7 8 12 3 17 8" />
+              <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
             </svg>
-            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--m-accent)' }}>
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 15.5, fontWeight: 800, color: 'var(--m-text-primary)', lineHeight: 1.3 }}>
+                {mt(isRtl, 'نقل كل المعرض والملفات وتفريغ الهاتف', 'Move All to Drive & Free Space')}
+              </span>
+            </div>
+            <p style={{ margin: '5px 0 0', fontSize: 12, color: 'var(--m-text-secondary)', lineHeight: 1.55 }}>
               {mt(
                 isRtl,
-                `جاري تجهيز مجلد ${AURASYNC_MOBILE_FOLDER}...`,
-                `Preparing ${AURASYNC_MOBILE_FOLDER} folder…`
+                'يرفع صورك وفيديوهاتك وملفاتك إلى السحابة ثم يمسحها من الهاتف لتوفير المساحة.',
+                'Uploads all photos, videos & files safely to Drive, then clears them to free storage.'
               )}
-            </span>
+            </p>
           </div>
-        )}
+        </button>
 
-        {/* ensureCloudFolder Error Banner */}
-        {folderCheckError && !ensuringFolderProvider && (
+        {/* HERO BUTTON 2: Copy Everything to Drive & Keep on Phone */}
+        <button
+          type="button"
+          disabled={isBackingUpGallery}
+          onClick={handleStartGalleryBackup}
+          className="m-card m-press"
+          style={{
+            width: '100%',
+            padding: '18px 16px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 14,
+            textAlign: 'start',
+            cursor: isBackingUpGallery ? 'wait' : 'pointer',
+            background: isDark
+              ? 'linear-gradient(135deg, rgba(59, 130, 246, 0.16), rgba(99, 102, 241, 0.12))'
+              : 'linear-gradient(135deg, #EFF6FF, #EEF2FF)',
+            border: '1.5px solid rgba(59, 130, 246, 0.40)',
+          }}
+        >
           <div
-            role="alert"
             style={{
-              padding: '10px 12px',
-              borderRadius: 'var(--m-r-control)',
-              background: 'var(--m-danger-soft)',
-              border: '1px solid var(--m-danger-border)',
-              marginBottom: 12,
+              width: 52,
+              height: 52,
+              borderRadius: 16,
+              background: 'linear-gradient(135deg, #3B82F6, #6366F1)',
+              color: '#ffffff',
               display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-              textAlign: 'start',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+              boxShadow: '0 8px 20px rgba(59, 130, 246, 0.28)',
             }}
           >
-            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--m-danger)', lineHeight: 1.5 }}>
-              {folderCheckError}
+            <svg viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" />
+              <polyline points="16 14 12 10 8 14" />
+              <line x1="12" y1="10" x2="12" y2="19" />
+            </svg>
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 15.5, fontWeight: 800, color: 'var(--m-text-primary)', lineHeight: 1.3 }}>
+              {mt(isRtl, 'نسخ كل شي إلى Drive مع البقاء بالهاتف', 'Copy Everything & Keep on Phone')}
             </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              {lastCheckedProvider && (
-                <MobileButton
-                  variant="secondary"
-                  onClick={() => verifyCloudFolder(lastCheckedProvider)}
-                  style={{ flex: 1 }}
-                >
-                  {mt(isRtl, 'إعادة فحص المجلد', 'Retry Folder Check')}
-                </MobileButton>
+            <p style={{ margin: '5px 0 0', fontSize: 12, color: 'var(--m-text-secondary)', lineHeight: 1.55 }}>
+              {mt(
+                isRtl,
+                'نسخة احتياطية كاملة في السحابة مع بقاء جميع الصور والفيديوهات والملفات في هاتفك أيضاً.',
+                'Backs up everything to Drive while keeping original photos and files intact on your phone.'
               )}
-              <MobileButton
-                variant="ghost"
-                onClick={() => setFolderCheckError('')}
-              >
-                {mt(isRtl, 'إخفاء', 'Dismiss')}
-              </MobileButton>
-            </div>
+            </p>
           </div>
-        )}
+        </button>
 
-        {/* Active Upload Progress */}
-        {isBackingUpGallery && (
+        {/* HERO BUTTON 3: Smart Restore & Download Back to Phone (iPhone + Android) */}
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic(20);
+            if (onNavigateTab) onNavigateTab('files');
+          }}
+          className="m-card m-press"
+          style={{
+            width: '100%',
+            padding: '18px 16px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 14,
+            textAlign: 'start',
+            cursor: 'pointer',
+            background: isDark
+              ? 'linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(6, 182, 212, 0.10))'
+              : 'linear-gradient(135deg, #ECFDF5, #ECFEFF)',
+            border: '1.5px solid rgba(16, 185, 129, 0.36)',
+          }}
+        >
           <div
             style={{
-              padding: '12px',
-              borderRadius: 'var(--m-r-control)',
-              background: 'var(--m-bg-surface-2)',
-              border: '1px solid var(--m-border-subtle)',
-              marginBottom: 14,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 8 }}>
-              <span
-                dir="ltr"
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  fontSize: 12,
-                  fontWeight: 600,
-                  fontFamily: "'JetBrains Mono', ui-monospace, monospace",
-                  color: 'var(--m-text-secondary)',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                  textAlign: 'start',
-                }}
-              >
-                {galleryCurrentFile}
-              </span>
-              <span className="m-tabular" dir="ltr" style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--m-accent)', flexShrink: 0 }}>
-                {galleryProgress}%
-              </span>
-            </div>
-
-            <MobileProgressBar value={galleryProgress} tone="accent" height={7} />
-
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginTop: 8 }}>
-              <span className="m-tabular" style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--m-text-muted)' }}>
-                {mt(isRtl, `${galleryStats.photos} صورة`, `${galleryStats.photos} photos`)}
-              </span>
-              <span className="m-tabular" style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--m-text-muted)' }}>
-                {mt(isRtl, `${galleryStats.videos} فيديو`, `${galleryStats.videos} videos`)}
-              </span>
-            </div>
-          </div>
-        )}
-
-        {/* Post-Upload Success + "View in Files" CTA */}
-        {galleryDone && !isBackingUpGallery && (
-          <div
-            style={{
-              padding: '12px',
-              borderRadius: 'var(--m-r-control)',
-              background: 'var(--m-success-soft)',
-              border: '1px solid var(--m-success-border)',
-              marginBottom: 14,
+              width: 52,
+              height: 52,
+              borderRadius: 16,
+              background: 'linear-gradient(135deg, #10B981, #06B6D4)',
+              color: '#ffffff',
               display: 'flex',
-              flexDirection: 'column',
-              gap: 10,
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+              boxShadow: '0 8px 20px rgba(16, 185, 129, 0.25)',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="var(--m-success)" strokeWidth="2.5" aria-hidden="true">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-              <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--m-success)', textAlign: 'start' }}>
+            <svg viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span style={{ fontSize: 15.5, fontWeight: 800, color: 'var(--m-text-primary)', lineHeight: 1.3 }}>
+                {mt(isRtl, 'استعادة وتصفح ملفاتك من Drive', 'Restore & Download to Phone')}
+              </span>
+              {uploadedFiles.length > 0 && (
+                <MobileStatusPill tone="success">
+                  <span className="m-tabular">{uploadedFiles.length}</span>
+                </MobileStatusPill>
+              )}
+            </div>
+            <p style={{ margin: '5px 0 0', fontSize: 12, color: 'var(--m-text-secondary)', lineHeight: 1.55 }}>
+              {mt(
+                isRtl,
+                'افتح صورك وملفاتك المحفوظة في السحابة، استرجعها لهاتفك أو شاركها بنقرة واحدة.',
+                'View cloud photos & files, restore any item back to your phone, or share instantly.'
+              )}
+            </p>
+          </div>
+        </button>
+      </div>
+
+      {/* ─── COMPACT IPHONE / WEB PWA ACCESS CARD ─── */}
+      {!runtimeInfo.isStandalonePWA && (
+        <MobileCard padding="12px 14px" style={{ background: 'var(--m-bg-surface-2)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <div style={{ minWidth: 0, flex: 1, textAlign: 'start' }}>
+              <div style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--m-text-primary)' }}>
+                {mt(isRtl, '🍎 موقع الآيفون والويب (بدون تحميل متجر)', '🍎 iPhone & Web Access (PWA)')}
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--m-text-secondary)', marginTop: 2, lineHeight: 1.45 }}>
                 {mt(
                   isRtl,
-                  `✓ تم نقل ${galleryStats.total.toLocaleString()} ملف إلى ${AURASYNC_MOBILE_FOLDER}`,
-                  `✓ ${galleryStats.total.toLocaleString()} file(s) backed up to ${AURASYNC_MOBILE_FOLDER}`
+                  'افتح الرابط في Safari على الآيفون واضغط مشاركة ← إضافة للشاشة الرئيسية',
+                  'Open in iPhone Safari → Share → Add to Home Screen'
                 )}
-              </span>
+              </div>
             </div>
-
-            {onNavigateTab && (
-              <MobileButton
-                variant="secondary"
-                fullWidth
-                onClick={() => {
-                  triggerHaptic(12);
-                  onNavigateTab('files');
-                }}
-              >
-                {mt(isRtl, 'عرض في تبويب الملفات', 'View in Files')}
-              </MobileButton>
-            )}
+            <MobileButton variant="secondary" onClick={handleCopyIosLink}>
+              {mt(isRtl, 'نسخ الرابط', 'Copy Link')}
+            </MobileButton>
           </div>
-        )}
-
-        {/* Primary & Secondary Quick CTAs */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: 10 }}>
-          <MobileButton
-            variant="primary"
-            loading={isBackingUpGallery}
-            onClick={handleStartGalleryBackup}
-          >
-            {!isBackingUpGallery && (
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
-                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-                <circle cx="12" cy="13" r="4" />
-              </svg>
-            )}
-            <span>
-              {isBackingUpGallery
-                ? mt(isRtl, `${galleryProgress}%`, `${galleryProgress}%`)
-                : mt(isRtl, 'نسخ الصور والفيديو', 'Backup Photos')}
-            </span>
-          </MobileButton>
-
-          <MobileButton
-            variant="secondary"
-            disabled={isBackingUpGallery}
-            onClick={handleStartAnyFilesUpload}
-          >
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="17 8 12 3 7 8" />
-              <line x1="12" y1="3" x2="12" y2="15" />
-            </svg>
-            <span>{mt(isRtl, 'رفع ملفات', 'Upload Files')}</span>
-          </MobileButton>
-        </div>
-
-        <p style={{ margin: '10px 0 0', fontSize: 11.5, color: 'var(--m-text-muted)', lineHeight: 1.55, textAlign: 'start' }}>
-          {mt(
-            isRtl,
-            `يتم الحفظ داخل مجلد "${AURASYNC_MOBILE_FOLDER}" مع احترام سياسة عدم الحذف.`,
-            `Files sync into "${AURASYNC_MOBILE_FOLDER}" with non-destructive protection.`
-          )}
-        </p>
-      </MobileCard>
+        </MobileCard>
+      )}
 
       {/* ─── FAILED UPLOADS INLINE RETRY BANNER ─── */}
       {uploadFailures.length > 0 && (
@@ -954,178 +1069,189 @@ export default function MobileHome({
         </MobileCard>
       )}
 
-      {/* ─── SECTION 2: CONNECTED CLOUD ACCOUNTS ─── */}
-      <div>
-        <MobileSectionLabel
-          isRtl={isRtl}
-          label={mt(isRtl, 'الحسابات السحابية', 'Cloud Accounts')}
-          action={
-            needsReauthAccounts.length > 0 ? (
-              <MobileStatusPill tone="warning" dot>
-                {mt(isRtl, `${needsReauthAccounts.length} يحتاج إعادة ربط`, `${needsReauthAccounts.length} needs re-auth`)}
-              </MobileStatusPill>
-            ) : hasAccounts ? (
-              <MobileStatusPill tone="success" dot>
-                <span className="m-tabular">{accounts.length}</span>
-                <span>{mt(isRtl, 'متصل', 'active')}</span>
-              </MobileStatusPill>
-            ) : null
-          }
-        />
-
-        {!hasAccounts ? (
-          <MobileEmptyState
-            icon={
-              <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" />
-              </svg>
-            }
-            title={mt(isRtl, 'لا توجد سحابة مربوطة بعد', 'No Cloud Account Connected')}
-            description={mt(
-              isRtl,
-              `اربط Google Drive أو OneDrive أو Dropbox لإنشاء مجلد ${AURASYNC_MOBILE_FOLDER} تلقائياً.`,
-              `Link Google Drive, OneDrive, or Dropbox to auto-create "${AURASYNC_MOBILE_FOLDER}" and sync media.`
-            )}
-            actionLabel={mt(isRtl, 'إضافة سحابة جديدة', 'Add Cloud Storage')}
-            onAction={openAddCloudSheet}
-          />
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {accounts.map((acc) => {
-              const needsReauth = Boolean(acc.needsReauth || acc.status === 'needs_reauth');
-              const isCheckingFolder = ensuringFolderProvider === acc.id;
-              return (
-                <MobileCard key={acc.id} padding="14px">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                    <div
-                      style={{
-                        width: 44,
-                        height: 44,
-                        borderRadius: 12,
-                        background: 'var(--m-bg-surface-2)',
-                        border: '1px solid var(--m-border-subtle)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        flexShrink: 0,
-                      }}
-                    >
-                      <MobileCloudIcon provider={acc.provider} size={22} />
-                    </div>
-
-                    <div style={{ flex: 1, minWidth: 0, textAlign: 'start' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                        <span
-                          style={{
-                            fontSize: 14,
-                            fontWeight: 700,
-                            color: 'var(--m-text-primary)',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                            maxWidth: '100%',
-                          }}
-                        >
-                          {acc.label || acc.provider}
-                        </span>
-                        {needsReauth ? (
-                          <MobileStatusPill tone="warning" dot>
-                            {mt(isRtl, 'يلزم إعادة ربط', 'Needs Re-auth')}
-                          </MobileStatusPill>
-                        ) : (
-                          <MobileStatusPill tone="success">
-                            <span dir="ltr">{isCheckingFolder ? '…' : `${AURASYNC_MOBILE_FOLDER} ✓`}</span>
-                          </MobileStatusPill>
-                        )}
-                      </div>
-
-                      <div
-                        dir="ltr"
-                        style={{
-                          fontSize: 12,
-                          fontWeight: 500,
-                          color: 'var(--m-text-secondary)',
-                          marginTop: 3,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                          textAlign: 'start',
-                        }}
-                      >
-                        {acc.email}
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic(15);
-                        setConfirmDisconnectAccount(acc);
-                      }}
-                      aria-label={mt(isRtl, `فصل حساب ${acc.label || acc.provider}`, `Remove ${acc.label || acc.provider}`)}
-                      title={mt(isRtl, 'فصل الحساب', 'Remove account')}
-                      className="m-press m-touch-target"
-                      style={{
-                        width: 44,
-                        height: 44,
-                        borderRadius: 12,
-                        background: 'var(--m-danger-soft)',
-                        border: '1px solid var(--m-danger-border)',
-                        color: 'var(--m-danger)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        cursor: 'pointer',
-                        flexShrink: 0,
-                      }}
-                    >
-                      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <polyline points="3 6 5 6 21 6" />
-                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-                      </svg>
-                    </button>
-                  </div>
-
-                  {needsReauth && (
-                    <div
-                      style={{
-                        marginTop: 10,
-                        paddingTop: 10,
-                        borderTop: '1px solid var(--m-border-subtle)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 10,
-                      }}
-                    >
-                      <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--m-warning)', minWidth: 0, flex: 1, textAlign: 'start' }}>
-                        {acc.authError || mt(isRtl, 'انتهت صلاحية الجلسة — أعد المصادقة', 'Session expired — sign in again')}
-                      </span>
-                      <MobileButton
-                        variant="secondary"
-                        onClick={() => {
-                          setShowAddModal(true);
-                          handleConnectProvider(acc.provider || acc.id);
-                        }}
-                      >
-                        {mt(isRtl, 'إعادة الربط', 'Reconnect')}
-                      </MobileButton>
-                    </div>
+      {/* ─── MOVE & FREE SPACE CONFIRMATION SHEET (ACTION 1) ─── */}
+      <MobileBottomSheet
+        open={showMoveSheet}
+        onClose={() => setShowMoveSheet(false)}
+        title={mt(isRtl, 'نقل المعرض وكل الملفات ومسحها', 'Move Everything & Free Space')}
+        subtitle={mt(isRtl, 'لن يُمسح أي ملف قبل تأكيد حفظه 100% في السحابة', 'No file is deleted until 100% verified in Cloud')}
+        closeLabel={mt(isRtl, 'إغلاق', 'Close')}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, textAlign: 'start' }}>
+          {runtimeInfo.isAndroidNative ? (
+            deviceScan && deviceScan.permissionGranted ? (
+              <MobileCard padding="12px 14px" style={{ background: 'var(--m-bg-surface-2)' }}>
+                <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--m-text-primary)' }}>
+                  {mt(
+                    isRtl,
+                    `تم العثور على ${deviceScan.count.toLocaleString()} ملف (${deviceScan.totalMB} MB)`,
+                    `Found ${deviceScan.count.toLocaleString()} item(s) (${deviceScan.totalMB} MB)`
                   )}
-                </MobileCard>
-              );
-            })}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--m-text-secondary)', marginTop: 4, lineHeight: 1.5 }}>
+                  {mt(
+                    isRtl,
+                    'سيتم رفع المعرض والملفات إلى Drive ثم حذف النسخ المحلية لتوفير هذه المساحة.',
+                    'Uploads all photos, videos & files to Drive, then clears local copies.'
+                  )}
+                </div>
+              </MobileCard>
+            ) : (
+              <MobileButton
+                variant="secondary"
+                fullWidth
+                onClick={() => {
+                  window.AuraSyncAndroid?.requestStoragePermissions?.();
+                  if (window.AuraSyncAndroid?.requestAllFilesPermission) {
+                    window.AuraSyncAndroid.requestAllFilesPermission();
+                  }
+                  setShowMoveSheet(false);
+                }}
+              >
+                {mt(isRtl, 'منح صلاحية الوصول للمعرض والملفات', 'Grant Photos & All-Files Permission')}
+              </MobileButton>
+            )
+          ) : (
+            <div style={{ fontSize: 12.5, color: 'var(--m-text-secondary)', lineHeight: 1.6 }}>
+              {mt(
+                isRtl,
+                'على الآيفون والويب: اختر صورك أو ملفاتك لحفظها فوراً في Drive ثم حذفها بأمان من تطبيق الصور لتوفير المساحة.',
+                'On iPhone & Web: pick your Photos or Files to upload safely to Drive, then remove them from Photos.'
+              )}
+            </div>
+          )}
 
-            <MobileButton variant="secondary" fullWidth onClick={openAddCloudSheet}>
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
-              <span>{mt(isRtl, 'ربط سحابة إضافية', 'Add Another Cloud')}</span>
+          {runtimeInfo.isAndroidNative && deviceScan?.permissionGranted && (
+            <MobileButton variant="primary" fullWidth onClick={() => executeNativeFullBatch('move')}>
+              {mt(isRtl, `ابدأ النقل والمسح الآن (${deviceScan.count})`, `Move & Free Space Now (${deviceScan.count})`)}
             </MobileButton>
-          </div>
-        )}
-      </div>
+          )}
+
+          <MobileButton
+            variant={runtimeInfo.isAndroidNative ? 'secondary' : 'primary'}
+            fullWidth
+            onClick={() => {
+              transferModeRef.current = 'move';
+              setShowMoveSheet(false);
+              galleryInputRef.current?.click();
+            }}
+          >
+            {mt(isRtl, 'اختيار من ألبوم الصور والفيديو', 'Choose from Photo Library')}
+          </MobileButton>
+
+          <MobileButton variant="secondary" fullWidth onClick={() => handleStartAnyFilesUpload('move')}>
+            {mt(isRtl, 'اختيار كل الملفات والمجلدات', 'Choose All Files / Documents')}
+          </MobileButton>
+        </div>
+      </MobileBottomSheet>
+
+      {/* ─── COPY EVERYTHING & KEEP BOTH SHEET (ACTION 2) ─── */}
+      <MobileBottomSheet
+        open={showCopySheet}
+        onClose={() => setShowCopySheet(false)}
+        title={mt(isRtl, 'نسخ كل شي إلى Drive (يبقى بالهاتف)', 'Copy Everything & Keep on Phone')}
+        subtitle={mt(isRtl, 'حفظ مزدوج بدون مسح أي ملف من هاتفك', 'Zero-Deletion backup — keeps local copies')}
+        closeLabel={mt(isRtl, 'إغلاق', 'Close')}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {runtimeInfo.isAndroidNative && (
+            <MobileButton variant="primary" fullWidth onClick={() => executeNativeFullBatch('copy')}>
+              {mt(
+                isRtl,
+                deviceScan?.permissionGranted ? `نسخ كل الهاتف الآن (${deviceScan.count} ملف)` : 'فحص ونسخ كل المعرض والملفات',
+                deviceScan?.permissionGranted ? `Backup Entire Phone (${deviceScan.count})` : 'Scan & Copy Entire Phone'
+              )}
+            </MobileButton>
+          )}
+          <MobileButton
+            variant={runtimeInfo.isAndroidNative ? 'secondary' : 'primary'}
+            fullWidth
+            onClick={() => {
+              transferModeRef.current = 'copy';
+              setShowCopySheet(false);
+              galleryInputRef.current?.click();
+            }}
+          >
+            {mt(isRtl, 'نسخ الصور والفيديوهات من المعرض', 'Select Photos & Videos')}
+          </MobileButton>
+          <MobileButton variant="secondary" fullWidth onClick={() => handleStartAnyFilesUpload('copy')}>
+            {mt(isRtl, 'نسخ أي ملفات أو مستندات', 'Select Files & Documents')}
+          </MobileButton>
+        </div>
+      </MobileBottomSheet>
+
+      {/* ─── CONNECTED ACCOUNTS SHEET (CLEAN DRAWER) ─── */}
+      <MobileBottomSheet
+        open={showAccountsSheet}
+        onClose={() => setShowAccountsSheet(false)}
+        title={mt(isRtl, 'الحسابات السحابية', 'Cloud Accounts')}
+        subtitle={mt(isRtl, `مجلد الوجهة: ${AURASYNC_MOBILE_FOLDER}`, `Target folder: ${AURASYNC_MOBILE_FOLDER}`)}
+        closeLabel={mt(isRtl, 'إغلاق', 'Close')}
+        footer={
+          <MobileButton
+            variant="primary"
+            fullWidth
+            onClick={() => {
+              setShowAccountsSheet(false);
+              openAddCloudSheet();
+            }}
+          >
+            {mt(isRtl, '+ ربط سحابة أخرى', '+ Connect Another Cloud')}
+          </MobileButton>
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {accounts.map((acc) => {
+            const isSelected = (settings.selectedCloud || accounts[0]?.id) === acc.id;
+            return (
+              <MobileCard
+                key={acc.id}
+                padding="12px 14px"
+                style={{ borderColor: isSelected ? 'var(--m-accent)' : undefined }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <MobileCloudIcon provider={acc.provider} size={22} />
+                  <div
+                    onClick={() => {
+                      mobileEngine.updateSettings({ selectedCloud: acc.id });
+                      setSettings({ ...mobileEngine.settings });
+                      if (notifyToast) notifyToast(mt(isRtl, `الوجهة النشطة: ${acc.email}`, `Active: ${acc.email}`), 'success');
+                    }}
+                    style={{ flex: 1, minWidth: 0, textAlign: 'start', cursor: 'pointer' }}
+                  >
+                    <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--m-text-primary)' }}>
+                      {acc.label || acc.provider} {isSelected ? '✓' : ''}
+                    </div>
+                    <div dir="ltr" style={{ fontSize: 11.5, color: 'var(--m-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', textAlign: 'start' }}>
+                      {acc.email}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAccountsSheet(false);
+                      setConfirmDisconnectAccount(acc);
+                    }}
+                    aria-label={mt(isRtl, 'فصل الحساب', 'Remove account')}
+                    className="m-press m-touch-target"
+                    style={{
+                      width: 40,
+                      height: 40,
+                      borderRadius: 10,
+                      background: 'var(--m-danger-soft)',
+                      border: '1px solid var(--m-danger-border)',
+                      color: 'var(--m-danger)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    ✕
+                  </button>
+                </div>
+              </MobileCard>
+            );
+          })}
+        </div>
+      </MobileBottomSheet>
 
       {/* ─── ADD CLOUD BOTTOM SHEET ─── */}
       <MobileBottomSheet

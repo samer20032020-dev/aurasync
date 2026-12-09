@@ -2145,6 +2145,35 @@ async function runTests() {
     resetV44();
   }
 
+  // Test 45: Streamlined 3-Tab & 3-Button Mobile Studio + Native Move/Delete + iPhone PWA
+  console.log('\n--- 45. Minimalist 3-Tab Mobile UI, 3-Button Home, Native Move/Delete & iPhone PWA ---');
+  const mAppSrc45 = fs.readFileSync(path.join(rootDir, 'src', 'components', 'mobile', 'MobileApp.jsx'), 'utf8');
+  const tabsMatch = mAppSrc45.match(/const tabs\s*=\s*\[([\s\S]*?)\];/);
+  const tabCount = tabsMatch ? (tabsMatch[1].match(/id:\s*'/g) || []).length : 0;
+  assert(tabCount === 3, 'MobileApp bottom navigation uses clean 3-tab layout instead of 5 crowded tabs');
+
+  const mHomeSrc45 = fs.readFileSync(path.join(rootDir, 'src', 'components', 'mobile', 'MobileHome.jsx'), 'utf8');
+  assert(
+    mHomeSrc45.includes('handleOpenMoveAndFreeSpace') &&
+      mHomeSrc45.includes('handleStartGalleryBackup') &&
+      mHomeSrc45.includes('handleCopyIosLink'),
+    'MobileHome implements the 3 primary actions (Move & Free Space, Copy & Keep, Restore/Files) plus iPhone PWA helper'
+  );
+
+  const mEngineSrc45 = fs.readFileSync(path.join(rootDir, 'src', 'mobile', 'mobileEngine.js'), 'utf8');
+  assert(
+    mEngineSrc45.includes('scanDeviceMediaAndFiles') &&
+      mEngineSrc45.includes('moveAndFreeSpace') &&
+      mEngineSrc45.includes('getDeviceStorageInfo'),
+    'mobileEngine supports native device media scan, verified move-then-delete, and storage usage inspection'
+  );
+
+  const mJavaSrc45 = fs.readFileSync(path.join(rootDir, 'mobile', 'android', 'src', 'com', 'aurasync', 'mobile', 'MainActivity.java'), 'utf8');
+  assert(
+    mJavaSrc45.includes('scanDeviceMediaAndFiles()') && mJavaSrc45.includes('deleteLocalItem('),
+    'MainActivity exposes scanDeviceMediaAndFiles and deleteLocalItem @JavascriptInterface methods'
+  );
+
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);
   console.log('=====================================================\n');

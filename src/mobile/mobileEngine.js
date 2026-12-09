@@ -2064,6 +2064,137 @@ class MobileEngine {
     return [];
   }
 
+  getDeviceStorageInfo() {
+    try {
+      if (typeof window !== 'undefined' && window.AuraSyncAndroid?.getStorageUsage) {
+        const raw = JSON.parse(window.AuraSyncAndroid.getStorageUsage() || '{}');
+        return { nativeSupported: true, ...raw };
+      }
+    } catch (_) {}
+    return { nativeSupported: false };
+  }
+
+  scanDeviceMediaAndFiles() {
+    try {
+      if (typeof window !== 'undefined' && window.AuraSyncAndroid?.scanDeviceMediaAndFiles) {
+        const raw = JSON.parse(window.AuraSyncAndroid.scanDeviceMediaAndFiles() || '{}');
+        return {
+          nativeSupported: true,
+          permissionGranted: Boolean(raw.permissionGranted),
+          hasAllFilesAccess: Boolean(raw.hasAllFilesAccess),
+          items: Array.isArray(raw.items) ? raw.items : [],
+          count: Number(raw.count || 0),
+          totalBytes: Number(raw.totalBytes || 0),
+          totalMB: Number(raw.totalMB || 0)
+        };
+      }
+    } catch (_) {}
+    return { nativeSupported: false, permissionGranted: false, hasAllFilesAccess: false, items: [], count: 0, totalBytes: 0, totalMB: 0 };
+  }
+
+  async moveAndFreeSpace(rawItems = null, onProgress = null, options = {}) {
+    let sourceList = rawItems ? Array.from(rawItems) : [];
+    const hasNativeDelete = typeof window !== 'undefined' && Boolean(window.AuraSyncAndroid?.deleteLocalItem);
+
+    if (sourceList.length === 0 && hasNativeDelete) {
+      const scanned = this.scanDeviceMediaAndFiles();
+      if (!scanned.permissionGranted) {
+        throw new Error('PERMISSION_REQUIRED');
+      }
+      sourceList = scanned.items;
+    }
+
+    if (sourceList.length === 0) {
+      return {
+        uploadedCount: 0,
+        deletedCount: 0,
+        freedBytes: 0,
+        freedMB: 0,
+        uploadedMB: 0,
+        failedCount: 0,
+        needsAllFilesAccess: false,
+        manualCleanupRequired: !hasNativeDelete
+      };
+    }
+
+    let uploadedCount = 0;
+    let deletedCount = 0;
+    let freedBytes = 0;
+    let uploadedBytes = 0;
+    let failedCount = 0;
+    let needsAllFilesAccess = false;
+
+    for (let i = 0; i < sourceList.length; i++) {
+      const entry = sourceList[i];
+      const entrySizeBytes = entry instanceof File || entry instanceof Blob
+        ? entry.size
+        : Number(entry?.sizeBytes || Math.round((Number(entry?.sizeMB) || 0) * 1048576));
+
+      try {
+        const uploaded = await this.uploadFilesReal([entry], (subProg) => {
+          if (onProgress) {
+            const subFrac = Math.min(1, Math.max(0, Number(subProg?.percent || 0) / 100));
+            onProgress({
+              done: i,
+              total: sourceList.length,
+              percent: Math.min(99, Math.round(((i + subFrac) / sourceList.length) * 100)),
+              currentName: entry?.name || subProg?.currentName || '',
+              deletedCount,
+              freedMB: Number((freedBytes / 1048576).toFixed(1))
+            });
+          }
+        }, options);
+
+        const rec = Array.isArray(uploaded) && uploaded[0];
+        if (!rec || rec.status !== 'synced' || !rec.cloudFileId) {
+          failedCount++;
+          continue;
+        }
+
+        uploadedCount++;
+        uploadedBytes += entrySizeBytes;
+
+        if (hasNativeDelete && (entry?.uri || entry?.filePath)) {
+          try {
+            const delRaw = window.AuraSyncAndroid.deleteLocalItem(entry.uri || '', entry.filePath || '');
+            const delRes = JSON.parse(delRaw || '{}');
+            if (delRes.deleted) {
+              deletedCount++;
+              freedBytes += entrySizeBytes;
+            } else if (delRes.needsAllFilesAccess) {
+              needsAllFilesAccess = true;
+            }
+          } catch (_) {}
+        }
+      } catch (_) {
+        failedCount++;
+      }
+    }
+
+    if (onProgress) {
+      onProgress({
+        done: uploadedCount,
+        total: sourceList.length,
+        percent: 100,
+        currentName: '',
+        deletedCount,
+        freedMB: Number((freedBytes / 1048576).toFixed(1))
+      });
+    }
+
+    this.clearStagedShare();
+    return {
+      uploadedCount,
+      deletedCount,
+      freedBytes,
+      freedMB: Number((freedBytes / 1048576).toFixed(1)),
+      uploadedMB: Number((uploadedBytes / 1048576).toFixed(1)),
+      failedCount,
+      needsAllFilesAccess,
+      manualCleanupRequired: !hasNativeDelete || (uploadedCount > 0 && deletedCount === 0)
+    };
+  }
+
   async freeSpaceCleanup() {
     const backedUpFiles = (this.uploadedFiles || []).filter((f) => f.status === 'synced' || Boolean(f.cloudFileId));
     const backedUpMB = Number(backedUpFiles.reduce((acc, f) => acc + (Number(f.sizeMB) || 0), 0).toFixed(1));

@@ -7,6 +7,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -14,11 +15,13 @@ import android.database.Cursor;
 import android.graphics.Color;
 import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Environment;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.view.View;
@@ -1537,6 +1540,150 @@ public class MainActivity extends Activity {
                     }
                 }
             });
+        }
+
+        private void collectMediaUri(ContentResolver cr, Uri baseUri, String kind, JSONArray out, int limit, java.util.Set<String> seen) {
+            if (out.length() >= limit) return;
+            String[] projection = new String[] {
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.MIME_TYPE,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DATA,
+                MediaStore.MediaColumns.DATE_MODIFIED
+            };
+            String sortOrder = MediaStore.MediaColumns.DATE_MODIFIED + " DESC";
+            try (Cursor c = cr.query(baseUri, projection, null, null, sortOrder)) {
+                if (c == null) return;
+                int idCol = c.getColumnIndex(MediaStore.MediaColumns._ID);
+                int nameCol = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
+                int mimeCol = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE);
+                int sizeCol = c.getColumnIndex(MediaStore.MediaColumns.SIZE);
+                int dataCol = c.getColumnIndex(MediaStore.MediaColumns.DATA);
+                int dateCol = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED);
+
+                while (c.moveToNext() && out.length() < limit) {
+                    long id = idCol >= 0 ? c.getLong(idCol) : -1L;
+                    if (id < 0) continue;
+                    String filePath = dataCol >= 0 ? c.getString(dataCol) : null;
+                    if (filePath != null) {
+                        String lowerPath = filePath.toLowerCase(Locale.US);
+                        if (lowerPath.contains("/android/data/") || lowerPath.contains("/android/obb/") || lowerPath.contains("/.")) {
+                            continue;
+                        }
+                    }
+                    Uri itemUri = ContentUris.withAppendedId(baseUri, id);
+                    String uriStr = itemUri.toString();
+                    String dedupeKey = (filePath != null && !filePath.isEmpty()) ? filePath : uriStr;
+                    if (!seen.add(dedupeKey)) continue;
+
+                    long sizeBytes = sizeCol >= 0 ? Math.max(0L, c.getLong(sizeCol)) : 0L;
+                    if (sizeBytes <= 0L) continue;
+                    String name = nameCol >= 0 ? c.getString(nameCol) : null;
+                    if (name == null || name.isEmpty()) {
+                        name = (filePath != null && !filePath.isEmpty()) ? new File(filePath).getName() : ("item_" + id);
+                    }
+                    String mime = mimeCol >= 0 ? c.getString(mimeCol) : null;
+                    if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
+
+                    String classified = kind;
+                    if ("doc".equals(kind)) {
+                        if (mime.startsWith("image/")) classified = "image";
+                        else if (mime.startsWith("video/")) classified = "video";
+                        else if (mime.startsWith("audio/")) classified = "audio";
+                    }
+
+                    JSONObject obj = new JSONObject();
+                    obj.put("id", "native_" + classified + "_" + id);
+                    obj.put("name", name);
+                    obj.put("type", classified);
+                    obj.put("mimeType", mime);
+                    obj.put("sizeBytes", sizeBytes);
+                    obj.put("sizeMB", Math.round(((double) sizeBytes / 1048576.0) * 100.0) / 100.0);
+                    obj.put("uri", uriStr);
+                    if (filePath != null) obj.put("filePath", filePath);
+                    if (dateCol >= 0) obj.put("dateModified", c.getLong(dateCol));
+                    out.put(obj);
+                }
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public String scanDeviceMediaAndFiles() {
+            JSONObject res = new JSONObject();
+            try {
+                boolean hasAllFiles = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager();
+                JSONObject permsObj = new JSONObject(buildPermissionsStatusJson());
+                boolean hasMediaPerm = permsObj.optBoolean("photos", false) || permsObj.optBoolean("videos", false) || hasAllFiles;
+                res.put("permissionGranted", hasMediaPerm);
+                res.put("hasAllFilesAccess", hasAllFiles);
+
+                JSONArray arr = new JSONArray();
+                if (hasMediaPerm) {
+                    ContentResolver cr = getContentResolver();
+                    java.util.Set<String> seen = new java.util.HashSet<>();
+                    collectMediaUri(cr, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image", arr, 1500, seen);
+                    collectMediaUri(cr, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", arr, 2200, seen);
+                    collectMediaUri(cr, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "audio", arr, 2500, seen);
+                    if (hasAllFiles || Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+                        collectMediaUri(cr, MediaStore.Files.getContentUri("external"), "doc", arr, 3000, seen);
+                    }
+                }
+                long totalBytes = 0L;
+                for (int i = 0; i < arr.length(); i++) {
+                    totalBytes += arr.getJSONObject(i).optLong("sizeBytes", 0L);
+                }
+                res.put("items", arr);
+                res.put("count", arr.length());
+                res.put("totalBytes", totalBytes);
+                res.put("totalMB", Math.round(((double) totalBytes / 1048576.0) * 10.0) / 10.0);
+            } catch (Exception e) {
+                try {
+                    res.put("permissionGranted", false);
+                    res.put("items", new JSONArray());
+                    res.put("error", e.getMessage());
+                } catch (Exception ignored) {}
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public String deleteLocalItem(final String contentUriStr, final String filePath) {
+            JSONObject res = new JSONObject();
+            boolean deleted = false;
+            try {
+                if (filePath != null && !filePath.trim().isEmpty()) {
+                    File extRoot = Environment.getExternalStorageDirectory();
+                    File target = new File(filePath).getCanonicalFile();
+                    if (extRoot != null && target.getPath().startsWith(extRoot.getCanonicalPath() + File.separator) && target.exists() && target.isFile()) {
+                        if (target.delete()) {
+                            deleted = true;
+                            try {
+                                MediaScannerConnection.scanFile(MainActivity.this, new String[] { target.getAbsolutePath() }, null, null);
+                            } catch (Exception ignored) {}
+                        }
+                    }
+                }
+                if (!deleted && contentUriStr != null && !contentUriStr.trim().isEmpty()) {
+                    try {
+                        int rows = getContentResolver().delete(Uri.parse(contentUriStr), null, null);
+                        if (rows > 0) deleted = true;
+                    } catch (SecurityException secEx) {
+                        res.put("needsAllFilesAccess", Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager());
+                        res.put("error", secEx.getMessage());
+                    }
+                }
+                res.put("deleted", deleted);
+                if (!res.has("needsAllFilesAccess")) {
+                    res.put("needsAllFilesAccess", !deleted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager());
+                }
+            } catch (Exception e) {
+                try {
+                    res.put("deleted", deleted);
+                    res.put("error", e.getMessage());
+                } catch (Exception ignored) {}
+            }
+            return res.toString();
         }
     }
 
