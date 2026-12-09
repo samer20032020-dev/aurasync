@@ -79,10 +79,16 @@ class ContextMenuManager {
         ['query', 'HKCU\\Software\\Classes\\*\\shell\\AuraSyncVault\\shell\\3_VaultHide'],
         { encoding: 'utf8', windowsHide: true }
       );
+      const restoreOut = execFileSync(
+        'reg',
+        ['query', 'HKCU\\Software\\Classes\\*\\shell\\AuraSyncVault\\shell\\6_VaultRestore'],
+        { encoding: 'utf8', windowsHide: true }
+      );
       return Boolean(
         rootOut && rootOut.includes('AuraSyncVault') &&
         lockOut && lockOut.includes('2_VaultLock') &&
-        hideOut && hideOut.includes('3_VaultHide')
+        hideOut && hideOut.includes('3_VaultHide') &&
+        restoreOut && restoreOut.includes('6_VaultRestore')
       );
     } catch (_) {
       return false;
@@ -136,7 +142,14 @@ class ContextMenuManager {
 "MUIVerb"="${labels.deleteBoth}"
 
 [${baseKey}\\shell\\5_DeleteBoth\\command]
-@="\\"${escExe}\\" --delete-both \\"${targetToken}\\""`;
+@="\\"${escExe}\\" --delete-both \\"${targetToken}\\""
+
+[${baseKey}\\shell\\6_VaultRestore]
+"MUIVerb"="${labels.restore}"
+"Icon"="${escIcon}"
+
+[${baseKey}\\shell\\6_VaultRestore\\command]
+@="\\"${escExe}\\" --vault-restore-target \\"${targetToken}\\""`;
   }
 
   async register() {
@@ -158,7 +171,8 @@ class ContextMenuManager {
         lock: '🔒 قفل وتشفير الملف في الخزنة',
         hide: '👁️ إخفاء الملف في الخزنة',
         lockHide: '🛡️ قفل وإخفاء نهائي (الحماية القصوى)',
-        deleteBoth: '🗑️ حذف نهائي (من الجهاز والسحابة معاً)'
+        deleteBoth: '🗑️ حذف نهائي (من الجهاز والسحابة معاً)',
+        restore: '🔓 إلغاء القفل أو الإخفاء (إرجاع لطبيعي)'
       }
     );
 
@@ -172,7 +186,8 @@ class ContextMenuManager {
         lock: '🔒 قفل وتشفير المجلد في الخزنة',
         hide: '👁️ إخفاء المجلد في الخزنة',
         lockHide: '🛡️ قفل وإخفاء المجلد نهائياً (الحماية القصوى)',
-        deleteBoth: '🗑️ حذف نهائي (من الجهاز والسحابة معاً)'
+        deleteBoth: '🗑️ حذف نهائي (من الجهاز والسحابة معاً)',
+        restore: '🔓 إلغاء القفل أو الإخفاء (إرجاع لطبيعي)'
       }
     );
 
@@ -186,7 +201,8 @@ class ContextMenuManager {
         lock: '🔒 قفل وتشفير هذا المجلد',
         hide: '👁️ إخفاء هذا المجلد في الخزنة',
         lockHide: '🛡️ قفل وإخفاء هذا المجلد نهائياً',
-        deleteBoth: '🗑️ حذف نهائي لهذا المجلد (من الجهاز والسحابة معاً)'
+        deleteBoth: '🗑️ حذف نهائي لهذا المجلد (من الجهاز والسحابة معاً)',
+        restore: '🔓 إلغاء القفل أو استعادة المخفي (فتح الخزنة)'
       }
     );
 
@@ -220,8 +236,8 @@ ${bgBlock}
 @="\\"${escExe}\\" --vault-open \\"%1\\""
 
 [HKEY_CURRENT_USER\\Software\\Classes\\AuraSync.VaultFile\\shell\\restore]
-@="استعادة إلى المجلد الأصلي"
-"MUIVerb"="📦 استعادة إلى المجلد الأصلي"
+@="إلغاء القفل وإرجاعه لطبيعي"
+"MUIVerb"="🔓 إلغاء القفل وإرجاعه لطبيعي"
 
 [HKEY_CURRENT_USER\\Software\\Classes\\AuraSync.VaultFile\\shell\\restore\\command]
 @="\\"${escExe}\\" --vault-restore \\"%1\\""

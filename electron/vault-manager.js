@@ -15,6 +15,7 @@ const MAX_HEADER_NAME_BYTES = 1024;
 const MAX_PREVIEW_BYTES = 32 * 1024 * 1024;
 const STREAM_HIGH_WATER_MARK = 256 * 1024; // 256 KB streaming chunks for multi-GB files
 const MIN_FREE_DISK_HEADROOM = 4 * 1024 * 1024;
+const CLOUD_VAULT_FOLDER_NAME = 'خزنه مقفله';
 const VERIFIER_CONTEXT = Buffer.from('AuraSync vault password verifier v2', 'utf8');
 const KEY_WRAP_CONTEXT = Buffer.from('AuraSync vault data key v2', 'utf8');
 const MIN_PASSWORD_LENGTH = 4;
@@ -362,16 +363,20 @@ class VaultManager {
     const rawMins = Number(db.getSetting('vault_autolock_minutes', '5'));
     const autoLockMinutes = Number.isFinite(rawMins) && rawMins >= 0 && rawMins <= 120 ? rawMins : 5;
     const lockOnMinimize = db.getSetting('vault_lock_on_minimize', 'true') !== 'false';
-    return { autoLockMinutes, lockOnMinimize };
+    const cloudVaultSync = db.getSetting('vault_cloud_sync', 'true') !== 'false';
+    return { autoLockMinutes, lockOnMinimize, cloudVaultSync };
   }
 
-  setSecuritySettings({ autoLockMinutes, lockOnMinimize } = {}) {
+  setSecuritySettings({ autoLockMinutes, lockOnMinimize, cloudVaultSync } = {}) {
     if (autoLockMinutes !== undefined) {
       const mins = Math.max(0, Math.min(120, Math.round(Number(autoLockMinutes) || 0)));
       db.setSetting('vault_autolock_minutes', String(mins));
     }
     if (lockOnMinimize !== undefined) {
       db.setSetting('vault_lock_on_minimize', lockOnMinimize ? 'true' : 'false');
+    }
+    if (cloudVaultSync !== undefined) {
+      db.setSetting('vault_cloud_sync', cloudVaultSync ? 'true' : 'false');
     }
     this.touchActivity();
     return this.getSecuritySettings();
@@ -647,6 +652,8 @@ class VaultManager {
       hint: db.getSetting('vault_hint') || '',
       autoLockMinutes: sec.autoLockMinutes,
       lockOnMinimize: sec.lockOnMinimize,
+      cloudVaultSync: sec.cloudVaultSync,
+      cloudVaultFolderName: CLOUD_VAULT_FOLDER_NAME,
       hasActiveOps: this.activeOps.size > 0,
       osHidden: process.platform === 'win32',
       stats: db.getVaultStats()
@@ -1055,6 +1062,10 @@ class VaultManager {
       notes: isDirectory ? 'مجلد مقفل ومشفر في مكانه' : 'مقفل ومشفر في مكانه'
     });
     this.syncEncryptedMetadataIndex();
+    try {
+      const synced = await this.syncItemToCloudVault(item);
+      if (synced && synced.item) return synced.item;
+    } catch (_) {}
 
     return item;
   }
@@ -1125,6 +1136,10 @@ class VaultManager {
       notes: isDirectory ? 'مجلد مخفي في الخزنة' : 'مخفي في الخزنة'
     });
     this.syncEncryptedMetadataIndex();
+    try {
+      const synced = await this.syncItemToCloudVault(item);
+      if (synced && synced.item) return synced.item;
+    } catch (_) {}
 
     return item;
   }
@@ -1196,6 +1211,10 @@ class VaultManager {
       notes: isDirectory ? 'مجلد مقفل ومشفر ومخفي تماماً' : 'مقفل ومشفر ومخفي تماماً'
     });
     this.syncEncryptedMetadataIndex();
+    try {
+      const synced = await this.syncItemToCloudVault(item);
+      if (synced && synced.item) return synced.item;
+    } catch (_) {}
 
     return item;
   }
@@ -1268,6 +1287,7 @@ class VaultManager {
 
     db.deleteVaultItem(itemId);
     this.syncEncryptedMetadataIndex();
+    this.trashCloudVaultCopy(item).catch(() => {});
     return { success: true, restoredPath: destPath, isFolder };
   }
 
@@ -1292,6 +1312,7 @@ class VaultManager {
     this.clearTempRegistration(itemId);
     db.deleteVaultItem(itemId);
     this.syncEncryptedMetadataIndex();
+    this.trashCloudVaultCopy(item).catch(() => {});
     return { success: true };
   }
 
@@ -1788,6 +1809,114 @@ class VaultManager {
 
     return { success: true, restoredPath, isFolder };
   }
+
+  resolveCloudVaultProvider(overrideProvider = null) {
+    if (overrideProvider) return overrideProvider;
+    try {
+      const googleDrive = require('./google-drive');
+      if (googleDrive && googleDrive.isConnected && googleDrive.isConnected()) {
+        return googleDrive;
+      }
+      const cloudProviders = require('./cloud-providers');
+      const connected = cloudProviders.getConnectedProviders ? cloudProviders.getConnectedProviders() : [];
+      return connected[0] || googleDrive;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async syncItemToCloudVault(itemOrId, overrideProvider = null) {
+    if (!this.getSecuritySettings().cloudVaultSync) {
+      return { synced: false, reason: 'disabled' };
+    }
+    const item = (itemOrId && typeof itemOrId === 'object') ? itemOrId : db.getVaultItemById(itemOrId);
+    if (!item || !item.is_encrypted || !item.current_path || !fs.existsSync(item.current_path)) {
+      return { synced: false, reason: 'not_eligible' };
+    }
+    const provider = this.resolveCloudVaultProvider(overrideProvider);
+    if (!provider || (provider.isConnected && !provider.isConnected())) {
+      return { synced: false, reason: 'not_connected', item };
+    }
+
+    const rootParent = provider.getRootFolderId ? provider.getRootFolderId() : 'root';
+    const vaultFolderId = await provider.ensureFolder(CLOUD_VAULT_FOLDER_NAME, rootParent);
+    if (!vaultFolderId) {
+      return { synced: false, reason: 'folder_error', item };
+    }
+
+    // Upload encrypted key-recovery envelope (zero plaintext secrets) alongside encrypted .aura files
+    const envelopePath = path.join(this.getStorageDir(), '.auravault-key.vlt');
+    try {
+      const keyEnvelopePayload = {
+        version: 2,
+        verifier: db.getSetting('vault_password_hash') || '',
+        salt: db.getSetting('vault_salt') || '',
+        iterations: Number(db.getSetting('vault_kdf_iterations') || VAULT_KDF_ITERATIONS),
+        keyEnvelope: db.getSetting('vault_key_envelope') || '',
+        updatedAt: new Date().toISOString()
+      };
+      if (keyEnvelopePayload.keyEnvelope) {
+        fs.writeFileSync(envelopePath, JSON.stringify(keyEnvelopePayload), 'utf8');
+        await provider.uploadFile({
+          localPath: envelopePath,
+          fileName: '.auravault-key.vlt',
+          parentFolderId: vaultFolderId
+        }).catch(() => {});
+      }
+    } catch (_) {}
+
+    const upRes = await provider.uploadFile({
+      localPath: item.current_path,
+      fileName: path.basename(item.current_path),
+      parentFolderId: vaultFolderId,
+      existingDriveFileId: item.cloud_file_id || undefined
+    });
+
+    const cloudFileId = upRes?.driveFileId || upRes?.fileId || upRes?.id || null;
+    const cloudProviderId = provider.id || 'google';
+    if (cloudFileId) {
+      const updated = db.updateVaultItem(item.id, {
+        cloud_file_id: String(cloudFileId),
+        cloud_provider: String(cloudProviderId)
+      });
+      this.syncEncryptedMetadataIndex();
+      return { synced: true, cloudFileId: String(cloudFileId), folderName: CLOUD_VAULT_FOLDER_NAME, item: updated };
+    }
+    return { synced: false, reason: 'upload_no_id', item };
+  }
+
+  async syncPendingToCloudVault(overrideProvider = null) {
+    const provider = this.resolveCloudVaultProvider(overrideProvider);
+    if (!provider || (provider.isConnected && !provider.isConnected())) {
+      return { success: false, error: 'يرجى ربط حساب Google Drive أولاً من صفحة الحسابات', syncedCount: 0 };
+    }
+    const items = db.getVaultItems().filter((it) => it && it.is_encrypted && !it.cloud_file_id);
+    let syncedCount = 0;
+    let failedCount = 0;
+    for (const it of items) {
+      try {
+        const res = await this.syncItemToCloudVault(it, provider);
+        if (res && res.synced) syncedCount++;
+        else failedCount++;
+      } catch (_) {
+        failedCount++;
+      }
+    }
+    return { success: true, syncedCount, failedCount, folderName: CLOUD_VAULT_FOLDER_NAME };
+  }
+
+  async trashCloudVaultCopy(item, overrideProvider = null) {
+    if (!item || !item.cloud_file_id) return false;
+    try {
+      const provider = overrideProvider || this.resolveCloudVaultProvider(null);
+      if (provider && (!provider.isConnected || provider.isConnected()) && typeof provider.trashFile === 'function') {
+        await provider.trashFile(item.cloud_file_id);
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
 }
 
 module.exports = new VaultManager();
+module.exports.CLOUD_VAULT_FOLDER_NAME = CLOUD_VAULT_FOLDER_NAME;

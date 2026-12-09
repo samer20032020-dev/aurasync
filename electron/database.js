@@ -464,10 +464,14 @@ function applyDatabaseSchema(targetDb) {
       is_hidden INTEGER DEFAULT 0,
       is_locked INTEGER DEFAULT 1,
       notes TEXT,
+      cloud_file_id TEXT,
+      cloud_provider TEXT,
       created_at TEXT DEFAULT (datetime('now', 'localtime')),
       updated_at TEXT DEFAULT (datetime('now', 'localtime'))
     )
   `);
+  try { targetDb.run('ALTER TABLE vault_items ADD COLUMN cloud_file_id TEXT'); } catch(_) {}
+  try { targetDb.run('ALTER TABLE vault_items ADD COLUMN cloud_provider TEXT'); } catch(_) {}
 
   // Create indexes
   try { targetDb.run('CREATE INDEX IF NOT EXISTS idx_files_local_path ON files(local_path COLLATE NOCASE)'); } catch(_) {}
@@ -1577,8 +1581,8 @@ function getVaultItemByCurrentPath(currentPath) {
 
 function addVaultItem(item) {
   runSql(`
-    INSERT INTO vault_items (original_path, current_path, file_name, file_size, file_type, mode, is_encrypted, is_hidden, is_locked, notes)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO vault_items (original_path, current_path, file_name, file_size, file_type, mode, is_encrypted, is_hidden, is_locked, notes, cloud_file_id, cloud_provider)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `, [
     item.original_path,
     item.current_path,
@@ -1589,7 +1593,9 @@ function addVaultItem(item) {
     item.is_encrypted ? 1 : 0,
     item.is_hidden ? 1 : 0,
     item.is_locked !== undefined ? (item.is_locked ? 1 : 0) : 1,
-    item.notes || ''
+    item.notes || '',
+    item.cloud_file_id || null,
+    item.cloud_provider || null
   ]);
   const row = getRow('SELECT last_insert_rowid() AS id');
   forceSave();
@@ -1604,7 +1610,9 @@ const ALLOWED_VAULT_FIELDS = new Set([
   'file_size',
   'file_type',
   'notes',
-  'is_folder'
+  'is_folder',
+  'cloud_file_id',
+  'cloud_provider'
 ]);
 
 function updateVaultItem(id, updates = {}) {

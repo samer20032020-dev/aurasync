@@ -141,6 +141,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cancelVaultAction: (opId) => ipcRenderer.invoke('vault:cancel', opId),
   setVaultSecuritySettings: (settings) => ipcRenderer.invoke('vault:set-security-settings', settings),
   touchVaultActivity: () => ipcRenderer.invoke('vault:touch-activity'),
+  syncVaultToCloud: () => ipcRenderer.invoke('vault:sync-cloud'),
   vaultGetUnlockFileInfo: (filePath) => ipcRenderer.invoke('vault:get-unlock-file-info', filePath),
   vaultUnlockAndLaunch: (filePath, password, launch) => ipcRenderer.invoke('vault:unlock-and-launch', { filePath, password, launch }),
   vaultCloseUnlockDialog: () => ipcRenderer.invoke('vault:close-unlock-dialog'),

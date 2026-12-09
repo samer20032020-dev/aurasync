@@ -508,7 +508,7 @@ async function runTests() {
   console.log('\n--- 12. Regression Checks (v1.7.66) ---');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  assert(pkg.version === '1.7.114', 'package.json version is 1.7.114', pkg.version);
+  assert(pkg.version === '1.7.116', 'package.json version is 1.7.116', pkg.version);
 
   const winTargets = (pkg.build && pkg.build.win && pkg.build.win.target) || [];
   assert(
@@ -1791,8 +1791,10 @@ async function runTests() {
     cmSrc.includes('--vault-lock') &&
     cmSrc.includes('--vault-hide') &&
     cmSrc.includes('--vault-lock-hide') &&
-    cmSrc.includes('5_DeleteBoth'),
-    'Context menu registers Lock, Hide, Lock & Hide, Sync, and Delete across files and directories'
+    cmSrc.includes('5_DeleteBoth') &&
+    cmSrc.includes('6_VaultRestore') &&
+    cmSrc.includes('--vault-restore-target'),
+    'Context menu registers Lock, Hide, Lock & Hide, Restore to Normal, Sync, and Delete across files and directories'
   );
   assert(
     cmSrc.includes('cleanLegacyVaultKeys') && cmSrc.includes('HKCU\\\\Software\\\\Classes\\\\Directory\\\\Background\\\\shell\\\\AuraSyncVault'),
@@ -1987,7 +1989,7 @@ async function runTests() {
   assert(projectMcpSrc.includes('"swarm-code"'), '.mcp.json in workspace includes swarm-code server');
   assert(JSON.parse(projectMcpSrc).mcpServers != null, '.mcp.json parses as valid MCP server configuration');
 
-  assert(pkgJsonRaw.version === '1.7.114', 'package.json version matches 1.7.114');
+  assert(pkgJsonRaw.version === '1.7.116', 'package.json version matches 1.7.116');
 
   // Test 41: PWA Files & Manifest Verification
   console.log('\n--- 41. PWA (Progressive Web App) Files Verification ---');
@@ -2173,6 +2175,66 @@ async function runTests() {
     mJavaSrc45.includes('scanDeviceMediaAndFiles()') && mJavaSrc45.includes('deleteLocalItem('),
     'MainActivity exposes scanDeviceMediaAndFiles and deleteLocalItem @JavascriptInterface methods'
   );
+
+  // Test 46: Cloud Drive Locked Vault Sync ('خزنه مقفله') & Right-Click Unprotect Flow
+  console.log('\n--- 46. Drive Locked Vault Sync (خزنه مقفله) & Right-Click Restore ---');
+  assert(
+    vaultManager.CLOUD_VAULT_FOLDER_NAME === 'خزنه مقفله',
+    'VaultManager uses dedicated Drive folder name خزنه مقفله'
+  );
+  const parsedRestoreCli = parseCliArgs(['AuraSync.exe', '--vault-restore-target', '--disable-gpu', 'C:\\Secret\\file.aura']);
+  assert(
+    parsedRestoreCli.explicitAction === 'restore_target' && parsedRestoreCli.restoreTarget === 'C:\\Secret\\file.aura',
+    'parseCliArgs resolves target path past Chromium flags for right-click restore to normal'
+  );
+  const v46Dir = path.join(rootDir, 'temp-vault46-test');
+  fs.mkdirSync(v46Dir, { recursive: true });
+  let v46Id = null;
+  try {
+    for (const k of ['vault_password_hash', 'vault_salt', 'vault_hint', 'vault_kdf_iterations', 'vault_key_envelope', 'vault_cloud_sync']) {
+      db.setSetting(k, '');
+    }
+    vaultManager.setPassword('Drive#Pass26', 'd');
+    const src46 = path.join(v46Dir, 'cloud-secret.txt');
+    fs.writeFileSync(src46, 'Top Secret Cloud Locked Content', 'utf8');
+    const locked46 = await vaultManager.lockItem(src46, 'Drive#Pass26');
+    v46Id = locked46.id;
+
+    let ensuredName = null;
+    const uploadedFiles46 = [];
+    const trashedIds46 = [];
+    const mockDrive = {
+      id: 'google',
+      isConnected: () => true,
+      getRootFolderId: () => 'root',
+      ensureFolder: async (name) => { ensuredName = name; return 'drv_vault_folder_1'; },
+      uploadFile: async ({ fileName, localPath, parentFolderId }) => {
+        uploadedFiles46.push({ fileName, parentFolderId, bytes: fs.readFileSync(localPath) });
+        return { driveFileId: `drv_file_${uploadedFiles46.length}` };
+      },
+      trashFile: async (id) => { trashedIds46.push(id); }
+    };
+
+    const syncRes = await vaultManager.syncItemToCloudVault(locked46.id, mockDrive);
+    assert(syncRes.synced === true && ensuredName === 'خزنه مقفله', 'Vault uploads encrypted .aura item into Drive folder خزنه مقفله');
+    const uploadedAura = uploadedFiles46.find((u) => u.fileName.endsWith('.aura'));
+    assert(Boolean(uploadedAura) && !uploadedAura.bytes.toString('utf8').includes('Top Secret Cloud Locked Content'), 'Uploaded Drive blob is ciphertext (.aura) unreadable in Drive without key');
+    const dbRow46 = db.getVaultItemById(locked46.id);
+    assert(Boolean(dbRow46.cloud_file_id) && dbRow46.cloud_provider === 'google', 'DB persists Drive cloud_file_id & provider on locked item');
+    await vaultManager.trashCloudVaultCopy(dbRow46, mockDrive);
+    assert(trashedIds46.includes(dbRow46.cloud_file_id), 'trashCloudVaultCopy removes Drive locked blob when restored to normal');
+  } finally {
+    vaultManager.lockVault();
+    if (v46Id) {
+      const it = db.getVaultItemById(v46Id);
+      if (it && it.current_path && fs.existsSync(it.current_path)) { try { fs.unlinkSync(it.current_path); } catch (_) {} }
+      try { db.deleteVaultItem(v46Id); } catch (_) {}
+    }
+    for (const k of ['vault_password_hash', 'vault_salt', 'vault_hint', 'vault_kdf_iterations', 'vault_key_envelope', 'vault_cloud_sync']) {
+      try { db.setSetting(k, ''); } catch (_) {}
+    }
+    fs.rmSync(v46Dir, { recursive: true, force: true });
+  }
 
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);

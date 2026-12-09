@@ -27,7 +27,8 @@ import {
   Play,
   Globe,
   Key,
-  Check
+  Check,
+  Cloud
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { formatBytes } from '../format';
@@ -76,6 +77,7 @@ export default function VaultPage({ initialAction, initialTarget, navRequest, on
   const [cancellingOp, setCancellingOp] = useState(false);
   const [pendingCliTarget, setPendingCliTarget] = useState(null);
   const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
+  const [cloudVaultSyncing, setCloudVaultSyncing] = useState(false);
 
   // Preview Modal
   const [previewItem, setPreviewItem] = useState(null);
@@ -598,11 +600,37 @@ export default function VaultPage({ initialAction, initialTarget, navRequest, on
       setStatus((prev) => ({
         ...prev,
         autoLockMinutes: updated.autoLockMinutes,
-        lockOnMinimize: updated.lockOnMinimize
+        lockOnMinimize: updated.lockOnMinimize,
+        cloudVaultSync: updated.cloudVaultSync
       }));
       if (onShowToast) onShowToast('تم تحديث إعدادات الأمان التلقائي للخزنة 🛡️', 'success');
     } catch (e) {
       if (onShowToast) onShowToast(`تعذر تحديث إعدادات الأمان: ${e.message}`, 'error');
+    }
+  };
+
+  const handleSyncCloudVaultNow = async () => {
+    if (!window.electronAPI?.syncVaultToCloud || cloudVaultSyncing) return;
+    setCloudVaultSyncing(true);
+    try {
+      const res = await window.electronAPI.syncVaultToCloud();
+      if (res && res.success) {
+        if (onShowToast) {
+          onShowToast(
+            res.syncedCount > 0
+              ? `☁️ تم رفع ${res.syncedCount} ملف مشفر إلى مجلد «${res.folderName || 'خزنه مقفله'}» في Google Drive`
+              : `☁️ جميع الملفات المقفلة محفوظة مسبقاً ومشفرة في «${res.folderName || 'خزنه مقفله'}»`,
+            'success'
+          );
+        }
+        await loadVaultData();
+      } else if (onShowToast) {
+        onShowToast(res?.error || 'اربط Google Drive أولاً لرفع الخزنة المشفرة', 'warning');
+      }
+    } catch (e) {
+      if (onShowToast) onShowToast(`خطأ أثناء مزامنة الخزنة السحابية: ${e.message}`, 'error');
+    } finally {
+      setCloudVaultSyncing(false);
     }
   };
 
@@ -665,7 +693,7 @@ export default function VaultPage({ initialAction, initialTarget, navRequest, on
     try {
       const res = await window.electronAPI.restoreVaultItem(item.id);
       if (res && res.success) {
-        if (onShowToast) onShowToast(`تمت استعادة الملف بنجاح إلى مكانه الأصلي: ${item.file_name}`, 'success');
+        if (onShowToast) onShowToast(`✓ تم إلغاء القفل وإرجاع «${item.file_name}» إلى وضعه ومكانه الطبيعي`, 'success');
         await loadVaultData();
       }
     } catch (e) {
@@ -1493,6 +1521,25 @@ export default function VaultPage({ initialAction, initialTarget, navRequest, on
                 />
                 <span>{isRtl ? 'قائمة كليك يمين ويندوز' : 'Explorer Right-Click'}</span>
               </label>
+              <label className="inline-flex items-center gap-1.5 text-[11px] dim cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={status.cloudVaultSync !== false}
+                  onChange={(e) => handleUpdateSecuritySettings({ cloudVaultSync: e.target.checked })}
+                  className="rounded accent-emerald-500 cursor-pointer"
+                />
+                <span>{isRtl ? `حفظ مشفر في Drive (${status.cloudVaultFolderName || 'خزنه مقفله'})` : `Encrypted Drive (${status.cloudVaultFolderName || 'خزنه مقفله'})`}</span>
+              </label>
+              <button
+                type="button"
+                onClick={handleSyncCloudVaultNow}
+                disabled={cloudVaultSyncing}
+                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition-all flex items-center gap-1 cursor-pointer"
+                title={isRtl ? 'رفع أي ملف مقفل غير متزامن إلى مجلد خزنه مقفله في Google Drive' : 'Sync locked .aura items to Drive'}
+              >
+                <Cloud className={`w-3 h-3 ${cloudVaultSyncing ? 'animate-pulse' : ''}`} />
+                <span>{cloudVaultSyncing ? '...' : (isRtl ? 'رفع لخزنة Drive' : 'Sync Drive')}</span>
+              </button>
             </div>
           </div>
 
@@ -1654,8 +1701,14 @@ export default function VaultPage({ initialAction, initialTarget, navRequest, on
                       </div>
                     </td>
                     <td className="py-2.5 px-4 whitespace-nowrap">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         {getModeBadge(item.mode)}
+                        {item.cloud_file_id && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30" title="مرفوع ومشفر داخل مجلد خزنه مقفله في Google Drive">
+                            <Cloud className="w-3 h-3" />
+                            <span>خزنه مقفله (Drive)</span>
+                          </span>
+                        )}
                         {item.isTempOpen && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
                             <Unlock className="w-3 h-3" />
@@ -1705,10 +1758,10 @@ export default function VaultPage({ initialAction, initialTarget, navRequest, on
                           <button
                             onClick={() => handleRestoreItem(item)}
                             className="px-2.5 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold transition-all flex items-center gap-1"
-                            title={item.file_type === 'folder' ? 'استعادة المجلد وفك قفله نهائياً' : 'استعادة وفك القفل لمكانه الأصلي'}
+                            title={item.file_type === 'folder' ? 'إلغاء القفل وإرجاع المجلد إلى وضعه الطبيعي' : 'إلغاء القفل / الإخفاء وإرجاع الملف لوضعه ومكانه الطبيعي'}
                           >
                             <ArrowDownLeft className="w-3 h-3" />
-                            <span>استعادة</span>
+                            <span>إرجاع لطبيعي</span>
                           </button>
                         )}
 

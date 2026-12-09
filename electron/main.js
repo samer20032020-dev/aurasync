@@ -578,7 +578,7 @@ async function handleCliArgs(argv) {
     execPath: process.execPath
   });
 
-  const { vaultMode, targetFile, openAuraFile, restoreAuraFile, deleteBothFile, explicitAction } = parsed;
+  const { vaultMode, targetFile, openAuraFile, restoreAuraFile, restoreTarget, deleteBothFile, explicitAction } = parsed;
 
   if (openAuraFile) {
     showUnlockDialog(openAuraFile, true);
@@ -586,6 +586,15 @@ async function handleCliArgs(argv) {
   }
   if (restoreAuraFile) {
     showUnlockDialog(restoreAuraFile, false);
+    return;
+  }
+  if (explicitAction === 'restore_target') {
+    if (restoreTarget && restoreTarget.toLowerCase().endsWith('.aura')) {
+      showUnlockDialog(restoreTarget, false);
+      return;
+    }
+    showMainWindow();
+    sendVaultNavigate({ activeTab: 'file_vault', timestamp: Date.now() });
     return;
   }
   if (deleteBothFile) {
@@ -953,7 +962,7 @@ function setupIpcHandlers() {
       try {
         return require('../package.json').version;
       } catch (__) {
-        return '1.7.114';
+        return '1.7.116';
       }
     }
   });
@@ -1996,6 +2005,14 @@ function setupIpcHandlers() {
   ipcMain.handle('vault:touch-activity', async () => {
     vaultManager.touchActivity();
     return { success: true };
+  });
+
+  ipcMain.handle('vault:sync-cloud', async () => {
+    const res = await vaultManager.syncPendingToCloudVault();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('vault:updated');
+    }
+    return res;
   });
 
   ipcMain.handle('vault:relock-temp', async (event, { id }) => {

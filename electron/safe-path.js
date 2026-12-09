@@ -83,6 +83,7 @@ function parseCliArgs(argv, opts = {}) {
     targetFile: null,
     openAuraFile: null,
     restoreAuraFile: null,
+    restoreTarget: null,
     deleteBothFile: null,
     explicitAction: null,
     syncRequested: false,
@@ -113,6 +114,11 @@ function parseCliArgs(argv, opts = {}) {
       result.explicitAction = 'restore';
     } else if (arg === '--vault-restore') {
       result.explicitAction = 'restore';
+    } else if (arg.startsWith('--vault-restore-target=')) {
+      result.restoreTarget = arg.slice('--vault-restore-target='.length).trim();
+      result.explicitAction = 'restore_target';
+    } else if (arg === '--vault-restore-target') {
+      result.explicitAction = 'restore_target';
     } else if (arg.startsWith('--delete-both=')) {
       result.deleteBothFile = arg.slice('--delete-both='.length).trim();
       result.explicitAction = 'delete_both';
@@ -158,6 +164,8 @@ function parseCliArgs(argv, opts = {}) {
     result.openAuraFile = result.positionalPaths.find((p) => p.toLowerCase().endsWith('.aura')) || firstPath;
   } else if (result.explicitAction === 'restore' && !result.restoreAuraFile) {
     result.restoreAuraFile = result.positionalPaths.find((p) => p.toLowerCase().endsWith('.aura')) || firstPath;
+  } else if (result.explicitAction === 'restore_target' && !result.restoreTarget) {
+    result.restoreTarget = firstPath;
   } else if (result.explicitAction === 'delete_both' && !result.deleteBothFile) {
     result.deleteBothFile = firstPath;
   } else if (result.explicitAction === 'vault' && !result.targetFile) {
