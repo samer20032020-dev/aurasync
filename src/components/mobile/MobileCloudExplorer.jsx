@@ -340,42 +340,6 @@ export default function MobileCloudExplorer({
     }
   };
 
-  const handleToggleSelectAllFiltered = useCallback(() => {
-    triggerHaptic(14);
-    const selectable = filteredFiles.filter((f) => f && f.cloudFileId && f.status !== 'local_only');
-    if (selectable.length === 0) return;
-    const allSelected = selectable.every((f) => selectedIds.has(f.id));
-    if (allSelected) {
-      setSelectedIds(new Set());
-      setSelectionMode(false);
-    } else {
-      setSelectionMode(true);
-      setSelectedIds(new Set(selectable.map((f) => f.id)));
-    }
-  }, [filteredFiles, selectedIds]);
-
-  const handleBatchRestoreSelected = useCallback(async () => {
-    if (isBatchDownloading) return;
-    const chosen = files.filter((f) => selectedIds.has(f.id) && f.cloudFileId && f.status !== 'local_only');
-    if (chosen.length === 0) return;
-    triggerHaptic(24);
-    setIsBatchDownloading(true);
-    try {
-      const done = await mobileEngine.downloadAllCloudFiles(null, chosen);
-      if (notify) {
-        notify(mt(isRtl, `✓ تمت استعادة ${done.toLocaleString()} ملف بنجاح`, `✓ Restored ${done.toLocaleString()} file(s)`), 'success');
-      }
-      setSelectedIds(new Set());
-      setSelectionMode(false);
-    } catch (err) {
-      if (!err?.isCancelled && notify) {
-        notify(err?.message || mt(isRtl, 'فشلت استعادة الملفات المحددة', 'Batch restore failed'), 'warn');
-      }
-    } finally {
-      setIsBatchDownloading(false);
-    }
-  }, [files, selectedIds, isBatchDownloading, isRtl, notify]);
-
   const handleShareFile = async (file) => {
     if (!file || isDownloading || isDeleting) return;
     triggerHaptic(20);
@@ -483,6 +447,42 @@ export default function MobileCloudExplorer({
   useEffect(() => {
     setVisibleCount(45);
   }, [activeFilter, searchQuery]);
+
+  const handleToggleSelectAllFiltered = useCallback(() => {
+    triggerHaptic(14);
+    const selectable = filteredFiles.filter((f) => f && f.cloudFileId && f.status !== 'local_only');
+    if (selectable.length === 0) return;
+    const allSelected = selectable.every((f) => selectedIds.has(f.id));
+    if (allSelected) {
+      setSelectedIds(new Set());
+      setSelectionMode(false);
+    } else {
+      setSelectionMode(true);
+      setSelectedIds(new Set(selectable.map((f) => f.id)));
+    }
+  }, [filteredFiles, selectedIds]);
+
+  const handleBatchRestoreSelected = useCallback(async () => {
+    if (isBatchDownloading) return;
+    const chosen = files.filter((f) => selectedIds.has(f.id) && f.cloudFileId && f.status !== 'local_only');
+    if (chosen.length === 0) return;
+    triggerHaptic(24);
+    setIsBatchDownloading(true);
+    try {
+      const done = await mobileEngine.downloadAllCloudFiles(null, chosen);
+      if (notify) {
+        notify(mt(isRtl, `✓ تمت استعادة ${done.toLocaleString()} ملف بنجاح`, `✓ Restored ${done.toLocaleString()} file(s)`), 'success');
+      }
+      setSelectedIds(new Set());
+      setSelectionMode(false);
+    } catch (err) {
+      if (!err?.isCancelled && notify) {
+        notify(err?.message || mt(isRtl, 'فشلت استعادة الملفات المحددة', 'Batch restore failed'), 'warn');
+      }
+    } finally {
+      setIsBatchDownloading(false);
+    }
+  }, [files, selectedIds, isBatchDownloading, isRtl, notify]);
 
   const filterChips = [
     { id: 'all',    ar: 'الكل',       en: 'All',    count: counts.all },

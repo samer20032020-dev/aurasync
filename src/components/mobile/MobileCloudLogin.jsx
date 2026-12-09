@@ -25,7 +25,7 @@ export default function MobileCloudLogin({
   liteMode: liteModeProp,
   language: langProp,
   isRtl: isRtlProp,
-  version = '1.0.80',
+  version = '1.0.81',
   onLoginSuccess,
   onContinueGuest,
   onClose,

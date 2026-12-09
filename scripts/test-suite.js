@@ -2333,8 +2333,9 @@ async function runTests() {
   );
   assert(
     mExp50.includes('handleToggleSelectAllFiltered') &&
-      mExp50.includes('handleBatchRestoreSelected'),
-    'MobileCloudExplorer supports 1-tap Select All in active category and batch restore'
+      mExp50.includes('handleBatchRestoreSelected') &&
+      mExp50.indexOf('const { filteredFiles') < mExp50.indexOf('const handleToggleSelectAllFiltered'),
+    'MobileCloudExplorer supports 1-tap Select All in active category and batch restore without TDZ hook error'
   );
 
   console.log('\n--- 51. Closed-App Background Update JobService & High-Priority Notification Channel ---');
