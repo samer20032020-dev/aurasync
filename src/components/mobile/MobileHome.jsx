@@ -19,7 +19,7 @@ const CLOUD_OPTIONS = [
 ];
 
 export default function MobileHome({
-  version = '1.0.87',
+  version = '1.0.88',
   theme = 'dark',
   isDark: isDarkProp,
   liteMode: liteModeProp,
@@ -85,6 +85,7 @@ export default function MobileHome({
   const [storageInfo, setStorageInfo] = useState(() => mobileEngine.getDeviceStorageInfo?.() || { nativeSupported: false });
   const [isRetryingFailures, setIsRetryingFailures] = useState(false);
   const [desktopPreviewNotice, setDesktopPreviewNotice] = useState('');
+  const [lastTransfer, setLastTransfer] = useState(() => mobileEngine.getLastCompletedTransfer?.() || null);
   const transferModeRef = useRef('copy');
   const runtimeInfo = useMemo(() => mobileEngine.getPlatformRuntime?.() || {}, []);
 
@@ -143,6 +144,8 @@ export default function MobileHome({
         setSettings({ ...data });
       } else if (event === 'network_changed' && typeof data?.isOnline === 'boolean') {
         setIsOnline(data.isOnline);
+      } else if (event === 'last_transfer_updated') {
+        setLastTransfer(data || null);
       } else if (event === 'auth_success' && data) {
         if (returnTimerRef.current) {
           clearTimeout(returnTimerRef.current);
@@ -1024,6 +1027,72 @@ export default function MobileHome({
           </div>
         )}
       </MobileCard>
+
+      {/* ─── PERSISTENT LAST COMPLETED OPERATION BADGE ─── */}
+      {lastTransfer && !isBackingUpGallery && !galleryDone && (
+        <MobileCard
+          padding="11px 13px"
+          style={{
+            background: 'var(--m-success-soft)',
+            borderColor: 'var(--m-success-border)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1, textAlign: 'start' }}>
+              <span
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 9,
+                  background: 'var(--m-success)',
+                  color: '#fff',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: 14,
+                  fontWeight: 900,
+                  flexShrink: 0,
+                }}
+              >
+                ✓
+              </span>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 900, color: 'var(--m-success)' }}>
+                  {lastTransfer.mode === 'move'
+                    ? mt(isRtl, 'آخر عملية: نقل ومسح مكتمل 100%', 'Last Done: Full Move (100%)')
+                    : lastTransfer.mode === 'restore'
+                    ? mt(isRtl, 'آخر عملية: استعادة كاملة مكتملة 100%', 'Last Done: Full Restore (100%)')
+                    : mt(isRtl, 'آخر عملية: نسخ احتياطي مكتمل 100%', 'Last Done: Full Backup (100%)')}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--m-text-secondary)', marginTop: 2 }}>
+                  {mt(
+                    isRtl,
+                    `اكتمل ${lastTransfer.succeeded}/${lastTransfer.total} ملف${lastTransfer.mode === 'move' && lastTransfer.freedMB > 0 ? ` • حُرر ${lastTransfer.freedMB} MB` : ''} • ${new Date(lastTransfer.completedAt).toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' })}`,
+                    `${lastTransfer.succeeded}/${lastTransfer.total} files done${lastTransfer.mode === 'move' && lastTransfer.freedMB > 0 ? ` • ${lastTransfer.freedMB} MB freed` : ''} • ${new Date(lastTransfer.completedAt).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit' })}`
+                  )}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => mobileEngine.clearLastCompletedTransfer?.()}
+              aria-label={mt(isRtl, 'إخفاء الشارة', 'Dismiss')}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: 'var(--m-text-muted)',
+                fontSize: 14,
+                fontWeight: 800,
+                cursor: 'pointer',
+                padding: '4px 6px',
+                flexShrink: 0,
+              }}
+            >
+              ✕
+            </button>
+          </div>
+        </MobileCard>
+      )}
 
       {/* ─── ACTIVE PROGRESS OR RESULT BANNER ─── */}
       {(isBackingUpGallery || (galleryDone && !isBackingUpGallery)) && (

@@ -22,6 +22,7 @@ const STORAGE_KEY_WEBAUTHN  = 'aurasync_mobile_webauthn_cred';
 const STORAGE_KEY_PERMS_OK  = 'aurasync_mobile_perms_granted';
 const STORAGE_KEY_NOTIFIED_UPD = 'aurasync_mobile_notified_update';
 const STORAGE_KEY_PENDING_JOB = 'aurasync_mobile_pending_job';
+const STORAGE_KEY_LAST_TRANSFER = 'aurasync_mobile_last_transfer';
 
 const MOBILE_FOLDER_NAME    = 'aurasync-mobile';
 const MOBILE_PWA_URL        = 'https://samer20032020-dev.github.io/aurasync/mobile/';
@@ -184,6 +185,7 @@ class MobileEngine {
     this.accounts            = this.loadAccounts();
     this.tokens              = this.loadTokens();
     this.uploadedFiles       = this.loadUploadedFiles();
+    this.lastCompletedTransfer = this.loadLastCompletedTransfer();
     this.stagedShareFiles    = this.loadStagedShareFiles();
     this.uploadFailures      = this.loadUploadFailures();
     this.pickedFileMap       = new Map();
@@ -2182,6 +2184,60 @@ class MobileEngine {
     this.notifyListeners('pending_job_changed', null);
   }
 
+  loadLastCompletedTransfer() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_LAST_TRANSFER);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && parsed.mode ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  getLastCompletedTransfer() {
+    return this.lastCompletedTransfer || null;
+  }
+
+  clearLastCompletedTransfer() {
+    this.lastCompletedTransfer = null;
+    try { localStorage.removeItem(STORAGE_KEY_LAST_TRANSFER); } catch (_) {}
+    this.notifyListeners('last_transfer_updated', null);
+  }
+
+  recordCompletedTransfer(summary = {}) {
+    const mode = summary.mode === 'move' || summary.mode === 'restore' ? summary.mode : 'copy';
+    const total = Math.max(0, Number(summary.total) || 0);
+    const succeeded = Math.max(0, Number(summary.succeeded) || 0);
+    const failed = Math.max(0, Number(summary.failed) || 0);
+    const record = {
+      id: `done_${Date.now()}`,
+      mode,
+      total: Math.max(total, succeeded),
+      succeeded,
+      failed,
+      uploadedMB: Number(Number(summary.uploadedMB || 0).toFixed(1)),
+      freedMB: Number(Number(summary.freedMB || 0).toFixed(1)),
+      deletedCount: Math.max(0, Number(summary.deletedCount) || 0),
+      durationSec: Math.max(1, Math.round(Number(summary.durationSec) || 1)),
+      completedAt: Date.now()
+    };
+    this.lastCompletedTransfer = record;
+    try {
+      localStorage.setItem(STORAGE_KEY_LAST_TRANSFER, JSON.stringify(record));
+    } catch (_) {}
+    try {
+      if (typeof window !== 'undefined' && window.AuraSyncAndroid?.vibrate) {
+        window.AuraSyncAndroid.vibrate(140);
+      } else if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate([80, 60, 140]);
+      }
+    } catch (_) {}
+    this.notifyListeners('transfer_completed', record);
+    this.notifyListeners('last_transfer_updated', record);
+    return record;
+  }
+
   formatSpeed(bps) {
     const val = Number(bps || 0);
     if (!Number.isFinite(val) || val <= 0) return '';
@@ -2683,10 +2739,33 @@ class MobileEngine {
     }
 
     if (uploadedResults.length > 0 && this.isNotificationsEnabled()) {
+      const isAr = (this.settings?.language || 'ar') === 'ar';
+      const opLabel = (options.mode || 'copy') === 'move'
+        ? (isAr ? 'اكتمل النقل والمسح بالكامل' : 'Full Move & Free Space Complete')
+        : (isAr ? 'اكتمل النسخ السحابي بالكامل' : 'Full Cloud Backup Complete');
       this.notifyTransferComplete(
-        'AuraSync',
-        `${uploadedResults.length} file(s) backed up to ${MOBILE_FOLDER_NAME}`
+        'AuraSync ✅',
+        isAr
+          ? `${opLabel}: ${uploadedResults.length}/${fileArray.length} ملف في ${MOBILE_FOLDER_NAME}`
+          : `${opLabel}: ${uploadedResults.length}/${fileArray.length} file(s) synced`
       ).catch(() => {});
+    }
+
+    if (options._ownsSummary !== false && uploadedResults.length > 0) {
+      const uploadedMB = Number(
+        uploadedResults.reduce((acc, item) => acc + (Number(item?.sizeMB) || 0), 0).toFixed(1)
+      );
+      const durationSec = Math.max(1, Math.round((Date.now() - (ctrl.startedAt || Date.now())) / 1000));
+      this.recordCompletedTransfer({
+        mode: options.mode || 'copy',
+        total: fileArray.length,
+        succeeded: uploadedResults.length,
+        failed: failedResults.length,
+        uploadedMB,
+        freedMB: 0,
+        deletedCount: 0,
+        durationSec
+      });
     }
 
     if (failedResults.length > 0) {
@@ -2897,6 +2976,7 @@ class MobileEngine {
 
     const { ctrl, keyedItems } = this._startTransferControl('restore', files);
     let succeeded = 0;
+    let restoredBytes = 0;
     let lastErr = null;
     const restoreProfile = this._resolveTransferProfile('restore');
     try {
@@ -2908,8 +2988,10 @@ class MobileEngine {
         this._emitTransferProgress(ctrl, false);
         try {
           await this._runWithTransientRetry(() => this.downloadCloudFile(file), ctrl);
+          const estBytes = Math.round((Number(file?.sizeMB) || 0) * 1048576);
+          restoredBytes += estBytes;
           if (!ctrl._hadNativeDlProgress) {
-            this._recordTransferBytes(ctrl, Math.round(Math.max(0.1, Number(file?.sizeMB) || 0.25) * 1048576));
+            this._recordTransferBytes(ctrl, Math.max(Math.round(0.25 * 1048576), estBytes));
           }
           succeeded++;
           ctrl.done++;
@@ -2933,6 +3015,29 @@ class MobileEngine {
     }
 
     if (onProgress) onProgress(100);
+    if (succeeded > 0) {
+      const restoredMB = Number((restoredBytes / 1048576).toFixed(1));
+      const durationSec = Math.max(1, Math.round((Date.now() - (ctrl.startedAt || Date.now())) / 1000));
+      this.recordCompletedTransfer({
+        mode: 'restore',
+        total: files.length,
+        succeeded,
+        failed: Math.max(0, files.length - succeeded),
+        uploadedMB: restoredMB,
+        freedMB: 0,
+        deletedCount: 0,
+        durationSec
+      });
+      if (this.isNotificationsEnabled()) {
+        const isAr = (this.settings?.language || 'ar') === 'ar';
+        this.notifyTransferComplete(
+          'AuraSync ✅',
+          isAr
+            ? `اكتملت الاستعادة الكاملة: ${succeeded}/${files.length} ملف إلى مساراتهم الأصلية`
+            : `Full Restore Complete: ${succeeded}/${files.length} file(s) restored`
+        ).catch(() => {});
+      }
+    }
     if (succeeded === 0 && lastErr) {
       throw lastErr;
     }
@@ -3091,6 +3196,7 @@ class MobileEngine {
       }, {
         ...options,
         mode: 'move',
+        _ownsSummary: false,
         _ctrl: ctrl,
         _keys: keyedItems.map((k) => k.key),
         onItemUploaded: async (rec, entry, key) => {
@@ -3153,12 +3259,27 @@ class MobileEngine {
     }
 
     this.clearStagedShare();
+    const freedMB = Number((freedBytes / 1048576).toFixed(1));
+    const uploadedMB = Number((uploadedBytes / 1048576).toFixed(1));
+    if (uploadedCount > 0) {
+      const durationSec = Math.max(1, Math.round((Date.now() - (ctrl.startedAt || Date.now())) / 1000));
+      this.recordCompletedTransfer({
+        mode: 'move',
+        total: sourceList.length,
+        succeeded: uploadedCount,
+        failed: failedCount,
+        uploadedMB,
+        freedMB,
+        deletedCount,
+        durationSec
+      });
+    }
     return {
       uploadedCount,
       deletedCount,
       freedBytes,
-      freedMB: Number((freedBytes / 1048576).toFixed(1)),
-      uploadedMB: Number((uploadedBytes / 1048576).toFixed(1)),
+      freedMB,
+      uploadedMB,
       failedCount,
       needsAllFilesAccess,
       manualCleanupRequired: !hasNativeDelete || (uploadedCount > 0 && deletedCount === 0)

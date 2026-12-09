@@ -70,7 +70,7 @@ function getExpectedPinLength() {
 }
 
 export default function MobileApp({
-  version = '1.0.87',
+  version = '1.0.88',
   onSwitchToDesktop,
 }) {
   const { language, setLanguage } = useTranslation();
@@ -121,6 +121,7 @@ export default function MobileApp({
   const [interruptedJob, setInterruptedJob] = useState(() => mobileEngine.getInterruptedJob?.() || null);
   const [isResumingJob, setIsResumingJob] = useState(false);
   const [resumePickRequest, setResumePickRequest] = useState(null);
+  const [completedSummary, setCompletedSummary] = useState(null);
 
   const isDark = theme !== 'light';
   const toastTimerRef = useRef(null);
@@ -340,6 +341,8 @@ export default function MobileApp({
         setTransferState(data);
       } else if (event === 'pending_job_changed') {
         setInterruptedJob(data || null);
+      } else if (event === 'transfer_completed' && data) {
+        setCompletedSummary(data);
       }
     });
     const onSwMessage = (event) => {
@@ -1284,6 +1287,133 @@ export default function MobileApp({
               isRtl,
               `كان هناك عملية قيد التنفيذ لـ ${interruptedJob.totalCount || interruptedJob.remainingItems.length} ملف، وتبقّى ${interruptedJob.remainingItems.length} ملف لم يكتمل. هل تريد إكمال المتبقي الآن بأقصى سرعة أم الإلغاء؟`,
               `${interruptedJob.remainingItems.length} of ${interruptedJob.totalCount || interruptedJob.remainingItems.length} file(s) are still pending. Resume at full speed or cancel?`
+            )}
+          </div>
+        )}
+      </MobileBottomSheet>
+
+      {/* Persistent Completion Confirmation Sheet (remains until user taps OK) */}
+      <MobileBottomSheet
+        open={Boolean(completedSummary) && !isLocked}
+        onClose={() => setCompletedSummary(null)}
+        title={
+          completedSummary
+            ? (completedSummary.mode === 'move'
+                ? mt(isRtl, '✅ اكتمل النقل والمسح 100%', '✅ Full Move Complete (100%)')
+                : completedSummary.mode === 'restore'
+                ? mt(isRtl, '✅ اكتملت الاستعادة الكاملة 100%', '✅ Full Restore Complete (100%)')
+                : mt(isRtl, '✅ اكتمل النسخ السحابي 100%', '✅ Full Cloud Backup Complete (100%)'))
+            : ''
+        }
+        subtitle={
+          completedSummary
+            ? mt(
+                isRtl,
+                'انتهت العملية بالكامل بنجاح — لا حاجة لإعادة تشغيلها.',
+                'All items finished cleanly — no need to run it again.'
+              )
+            : ''
+        }
+        closeLabel={mt(isRtl, 'إغلاق', 'Close')}
+        footer={
+          <MobileButton
+            variant="primary"
+            style={{ width: '100%' }}
+            onClick={() => {
+              triggerHaptic(20);
+              setCompletedSummary(null);
+            }}
+          >
+            {mt(isRtl, '✓ تمام، فهمت', '✓ Got It')}
+          </MobileButton>
+        }
+      >
+        {completedSummary && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div
+              className="m-card"
+              style={{
+                padding: '14px',
+                background: 'var(--m-success-soft)',
+                borderColor: 'var(--m-success-border)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 12,
+                textAlign: 'start',
+              }}
+            >
+              <div
+                style={{
+                  width: 42,
+                  height: 42,
+                  borderRadius: 12,
+                  background: 'var(--m-success)',
+                  color: '#fff',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: 20,
+                  fontWeight: 900,
+                  flexShrink: 0,
+                }}
+              >
+                ✓
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 900, color: 'var(--m-success)' }}>
+                  {completedSummary.mode === 'move'
+                    ? mt(isRtl, 'تم نقل جميع الملفات إلى السحابة ومسحها من الهاتف', 'All files moved to cloud and freed locally')
+                    : completedSummary.mode === 'restore'
+                    ? mt(isRtl, 'تمت استعادة جميع الملفات إلى مساراتها الأصلية بالضبط', 'All files restored to their exact original folders')
+                    : mt(isRtl, 'تم حفظ نسخة سحابية كاملة مع بقاء ملفاتك على الهاتف', 'All files safely backed up while kept on device')}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--m-text-secondary)', marginTop: 4 }} dir="ltr">
+                  {new Date(completedSummary.completedAt || Date.now()).toLocaleString(isRtl ? 'ar' : 'en')}
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+              <div className="m-card" style={{ padding: '10px 8px', textAlign: 'center', background: 'var(--m-bg-surface-2)' }}>
+                <div className="m-tabular" dir="ltr" style={{ fontSize: 15, fontWeight: 900, color: 'var(--m-text-primary)' }}>
+                  {completedSummary.succeeded}/{completedSummary.total}
+                </div>
+                <div style={{ fontSize: 10.5, color: 'var(--m-text-secondary)', marginTop: 2 }}>
+                  {mt(isRtl, 'ملف منجز', 'Files Done')}
+                </div>
+              </div>
+              <div className="m-card" style={{ padding: '10px 8px', textAlign: 'center', background: 'var(--m-bg-surface-2)' }}>
+                <div className="m-tabular" dir="ltr" style={{ fontSize: 15, fontWeight: 900, color: 'var(--m-accent)' }}>
+                  {completedSummary.mode === 'move' && completedSummary.freedMB > 0
+                    ? `${completedSummary.freedMB} MB`
+                    : `${completedSummary.uploadedMB || 0} MB`}
+                </div>
+                <div style={{ fontSize: 10.5, color: 'var(--m-text-secondary)', marginTop: 2 }}>
+                  {completedSummary.mode === 'move' && completedSummary.freedMB > 0
+                    ? mt(isRtl, 'مساحة محررة', 'Space Freed')
+                    : mt(isRtl, 'إجمالي الحجم', 'Total Size')}
+                </div>
+              </div>
+              <div className="m-card" style={{ padding: '10px 8px', textAlign: 'center', background: 'var(--m-bg-surface-2)' }}>
+                <div className="m-tabular" dir="ltr" style={{ fontSize: 15, fontWeight: 900, color: 'var(--m-success)' }}>
+                  {completedSummary.durationSec >= 60
+                    ? `${Math.floor(completedSummary.durationSec / 60)}m ${completedSummary.durationSec % 60}s`
+                    : `${completedSummary.durationSec || 1}s`}
+                </div>
+                <div style={{ fontSize: 10.5, color: 'var(--m-text-secondary)', marginTop: 2 }}>
+                  {mt(isRtl, 'المدة', 'Duration')}
+                </div>
+              </div>
+            </div>
+
+            {completedSummary.failed > 0 && (
+              <div style={{ fontSize: 11.5, color: 'var(--m-warn)', fontWeight: 700, textAlign: 'start' }}>
+                {mt(
+                  isRtl,
+                  `ملاحظة: تعذر إكمال ${completedSummary.failed} ملف — يمكنك فحصهم من قسم الملفات.`,
+                  `Note: ${completedSummary.failed} item(s) could not complete.`
+                )}
+              </div>
             )}
           </div>
         )}

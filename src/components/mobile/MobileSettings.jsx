@@ -137,7 +137,7 @@ function SegmentedChoice({ options, value, onSelect, ariaLabel }) {
  * Built with Soft-Luxury Dark/Light tokens, GPU-safe interactions, and honest engine wiring.
  */
 export default function MobileSettings({
-  version = '1.0.87',
+  version = '1.0.88',
   theme = 'dark',
   isDark: isDarkProp,
   language: languageProp,

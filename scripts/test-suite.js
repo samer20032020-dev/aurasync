@@ -2433,6 +2433,17 @@ async function runTests() {
     'MainActivity opens All-Files settings reliably even when granted and MobileApp lifts toast above transfer bar'
   );
 
+  console.log('\n--- 58. Persistent Full Transfer Completion Proof (Sheet + Home Badge + High-Priority Alert) ---');
+  assert(
+    mEng47.includes('STORAGE_KEY_LAST_TRANSFER') &&
+      mEng47.includes('recordCompletedTransfer') &&
+      mEng47.includes("notifyListeners('transfer_completed'") &&
+      mApp47.includes('completedSummary') &&
+      mHome50.includes('getLastCompletedTransfer') &&
+      javaBridge48.includes('aurasync_complete_high'),
+    'Move, Copy, and Restore emit persistent transfer completion summary, modal sheet, Home badge, and high-priority Android alert'
+  );
+
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);
   console.log('=====================================================\n');

@@ -273,14 +273,14 @@ public class MainActivity extends Activity {
 
     private static final class Api26NotificationHelper {
         static Notification.Builder createBuilder(MainActivity activity, NotificationManager nm, String channelId, boolean openUpdateSheet) {
-            String targetChannel = openUpdateSheet ? "aurasync_updates_high" : channelId;
+            String targetChannel = openUpdateSheet ? "aurasync_updates_high" : "aurasync_complete_high";
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 NotificationChannel ch = new NotificationChannel(
                     targetChannel,
-                    openUpdateSheet ? "AuraSync Updates" : "AuraSync Transfers & Alerts",
-                    openUpdateSheet ? NotificationManager.IMPORTANCE_HIGH : NotificationManager.IMPORTANCE_DEFAULT
+                    openUpdateSheet ? "AuraSync Updates" : "AuraSync Completed Transfers",
+                    NotificationManager.IMPORTANCE_HIGH
                 );
-                if (openUpdateSheet) ch.enableVibration(true);
+                ch.enableVibration(true);
                 nm.createNotificationChannel(ch);
                 return new Notification.Builder(activity, targetChannel);
             }
