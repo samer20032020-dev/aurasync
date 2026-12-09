@@ -137,7 +137,7 @@ function SegmentedChoice({ options, value, onSelect, ariaLabel }) {
  * Built with Soft-Luxury Dark/Light tokens, GPU-safe interactions, and honest engine wiring.
  */
 export default function MobileSettings({
-  version = '1.0.85',
+  version = '1.0.86',
   theme = 'dark',
   isDark: isDarkProp,
   language: languageProp,
@@ -166,7 +166,7 @@ export default function MobileSettings({
   const notify = useCallback(
     (msg, type = 'info', opts = {}) => {
       const handler = onShowToast || showToast;
-      if (typeof handler === 'function') handler(msg, type, opts);
+      if (typeof handler === 'function') handler(msg, type, { force: true, ...opts });
     },
     [onShowToast, showToast]
   );
@@ -596,6 +596,34 @@ export default function MobileSettings({
         'info',
         { force: true }
       );
+    }
+  };
+
+  const handleToggleWifiOnly = () => {
+    triggerHaptic(15);
+    const next = !Boolean(settings.wifiOnly);
+    setSettings((prev) => ({ ...prev, wifiOnly: next }));
+    mobileEngine.saveSettings({ wifiOnly: next });
+    notify(
+      next
+        ? mt(isRtl, '📶 تم تفعيل الرفع التلقائي على Wi-Fi فقط', '📶 Wi-Fi-only auto-backup enabled')
+        : mt(isRtl, '⚡ الرفع متاح الآن على Wi-Fi وبيانات الهاتف بأقصى سرعة', '⚡ Uploads enabled on both Wi-Fi & Cellular at max speed'),
+      'info'
+    );
+  };
+
+  const handlePermissionChipTap = (permKey) => {
+    triggerHaptic(14);
+    if (permKey === 'allFiles') {
+      handleRequestAllFiles();
+    } else if (permKey === 'notifications') {
+      if (runtimeInfo.isAndroidNative && !permStatus.notifications) {
+        mobileEngine.openSystemNotificationSettings?.();
+      } else {
+        handleToggleNotifications();
+      }
+    } else {
+      handleRequestAllPermissions();
     }
   };
 
@@ -1080,51 +1108,92 @@ export default function MobileSettings({
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingBottom: 18 }}>
-      {/* ── HERO PROFILE & CLOUD SNAPSHOT CARD ────────────────────────────── */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingBottom: 22 }}>
+      {/* ── HERO PROFILE & CLOUD HEALTH DASHBOARD CARD ────────────────────── */}
       <MobileCard
         hero
         padding="18px 16px"
         style={{
           background: isDark
-            ? 'linear-gradient(145deg, rgba(59,130,246,0.14), rgba(16,185,129,0.08))'
-            : 'linear-gradient(145deg, #F0F7FF, #F4FDF9)',
+            ? 'linear-gradient(145deg, rgba(59,130,246,0.16) 0%, rgba(99,102,241,0.10) 50%, rgba(16,185,129,0.10) 100%)'
+            : 'linear-gradient(145deg, #EFF6FF 0%, #F5F3FF 50%, #ECFDF5 100%)',
           borderColor: 'var(--m-accent-border)',
+          boxShadow: 'var(--m-shadow-card)',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-          <div style={{ minWidth: 0, textAlign: 'start' }}>
-            <div style={{ fontSize: 16.5, fontWeight: 800, color: 'var(--m-text-primary)', letterSpacing: '-0.015em' }}>
-              {mt(isRtl, 'إعدادات AuraSync', 'AuraSync Settings')}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 }}>
+            <div
+              style={{
+                width: 44,
+                height: 44,
+                borderRadius: 14,
+                background: 'linear-gradient(135deg, var(--m-accent), #6366F1)',
+                color: '#ffffff',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+                boxShadow: '0 8px 18px rgba(59,130,246,0.28)',
+              }}
+            >
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+              </svg>
             </div>
-            <div style={{ fontSize: 12, color: 'var(--m-text-secondary)', marginTop: 3 }}>
-              {runtimeLabel}
+            <div style={{ minWidth: 0, textAlign: 'start' }}>
+              <div style={{ fontSize: 16.5, fontWeight: 800, color: 'var(--m-text-primary)', letterSpacing: '-0.015em' }}>
+                {mt(isRtl, 'مركز التحكم والإعدادات', 'AuraSync Control Hub')}
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--m-text-secondary)', marginTop: 2 }}>
+                {runtimeLabel}
+              </div>
             </div>
           </div>
-          <MobileStatusPill tone={isOnline ? 'success' : 'warning'} dot>
-            <span dir="ltr" className="m-tabular">v{version}</span>
-          </MobileStatusPill>
+          <button
+            type="button"
+            onClick={() => (updateInfo?.hasUpdate ? setShowUpdateSheet(true) : handleCheckForUpdates())}
+            className="m-press"
+            style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', flexShrink: 0 }}
+          >
+            <MobileStatusPill tone={updateInfo?.hasUpdate ? 'accent' : isOnline ? 'success' : 'warning'} dot>
+              <span dir="ltr" className="m-tabular">v{version}</span>
+            </MobileStatusPill>
+          </button>
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8, marginTop: 14 }}>
-          <div style={{ padding: '10px 8px', borderRadius: 12, background: 'var(--m-bg-surface)', border: '1px solid var(--m-border-subtle)', textAlign: 'center' }}>
-            <div className="m-tabular" style={{ fontSize: 14, fontWeight: 800, color: 'var(--m-text-primary)' }}>{accounts.length}</div>
-            <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--m-text-muted)', marginTop: 2 }}>{mt(isRtl, 'سحابات', 'Clouds')}</div>
+          <div style={{ padding: '10px 8px', borderRadius: 13, background: 'var(--m-bg-surface)', border: '1px solid var(--m-border-subtle)', textAlign: 'center' }}>
+            <div className="m-tabular" style={{ fontSize: 15, fontWeight: 800, color: 'var(--m-text-primary)' }}>{accounts.length}</div>
+            <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--m-text-muted)', marginTop: 2 }}>{mt(isRtl, 'سحابات متصلة', 'Clouds')}</div>
           </div>
-          <div style={{ padding: '10px 8px', borderRadius: 12, background: 'var(--m-bg-surface)', border: '1px solid var(--m-border-subtle)', textAlign: 'center' }}>
-            <div className="m-tabular" style={{ fontSize: 14, fontWeight: 800, color: 'var(--m-accent)' }}>{backupSummary.backedUpCount}</div>
-            <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--m-text-muted)', marginTop: 2 }}>{mt(isRtl, 'ملف محمي', 'Backed Up')}</div>
+          <div style={{ padding: '10px 8px', borderRadius: 13, background: 'var(--m-bg-surface)', border: '1px solid var(--m-border-subtle)', textAlign: 'center' }}>
+            <div className="m-tabular" style={{ fontSize: 15, fontWeight: 800, color: 'var(--m-accent)' }}>{backupSummary.backedUpCount}</div>
+            <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--m-text-muted)', marginTop: 2 }}>{mt(isRtl, 'ملف محمي', 'Backed Up')}</div>
           </div>
-          <div style={{ padding: '10px 8px', borderRadius: 12, background: 'var(--m-bg-surface)', border: '1px solid var(--m-border-subtle)', textAlign: 'center' }}>
-            <div className="m-tabular" dir="ltr" style={{ fontSize: 14, fontWeight: 800, color: 'var(--m-success)' }}>{backupSummary.backedUpMB} MB</div>
-            <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--m-text-muted)', marginTop: 2 }}>{mt(isRtl, 'بالسحابة', 'In Cloud')}</div>
+          <div style={{ padding: '10px 8px', borderRadius: 13, background: 'var(--m-bg-surface)', border: '1px solid var(--m-border-subtle)', textAlign: 'center' }}>
+            <div className="m-tabular" dir="ltr" style={{ fontSize: 15, fontWeight: 800, color: uploadFailures.length > 0 ? 'var(--m-warning)' : 'var(--m-success)' }}>
+              {uploadFailures.length > 0 ? uploadFailures.length : `${backupSummary.backedUpMB} MB`}
+            </div>
+            <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--m-text-muted)', marginTop: 2 }}>
+              {uploadFailures.length > 0 ? mt(isRtl, 'بانتظار الإعادة', 'Pending Retry') : mt(isRtl, 'بالسحابة', 'In Cloud')}
+            </div>
           </div>
         </div>
       </MobileCard>
 
-      {/* ── GROUP 1: PREFERENCES, QUIET NOTIFICATIONS & SPEED ──────────────── */}
+      {/* ── GROUP 1: APPEARANCE, NOTIFICATIONS, NETWORK & PERFORMANCE ──────── */}
       <section aria-label={mt(isRtl, 'التفضيلات والإشعارات', 'Preferences & Notifications')}>
-        <MobileSectionLabel isRtl={isRtl} label={mt(isRtl, 'المظهر والإشعارات والأداء', 'Appearance, Notifications & Speed')} />
+        <MobileSectionLabel
+          isRtl={isRtl}
+          label={mt(isRtl, 'المظهر والإشعارات والشبكة', 'Appearance, Alerts & Speed')}
+          action={
+            <MobileStatusPill tone={settings.wifiOnly ? 'warning' : 'success'}>
+              {settings.wifiOnly ? mt(isRtl, 'Wi-Fi فقط', 'Wi-Fi Only') : mt(isRtl, '⚡ أقصى سرعة', '⚡ Max Speed')}
+            </MobileStatusPill>
+          }
+        />
         <MobileCard padding="14px 16px" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             <div>
@@ -1136,8 +1205,8 @@ export default function MobileSettings({
                 value={isDark ? 'dark' : 'light'}
                 onSelect={handleThemeSelect}
                 options={[
-                  { id: 'dark', label: mt(isRtl, 'داكن', 'Dark') },
-                  { id: 'light', label: mt(isRtl, 'فاتح', 'Light') },
+                  { id: 'dark', label: mt(isRtl, '🌙 داكن', '🌙 Dark') },
+                  { id: 'light', label: mt(isRtl, '☀️ فاتح', '☀️ Light') },
                 ]}
               />
             </div>
@@ -1172,12 +1241,12 @@ export default function MobileSettings({
               notificationsEnabled
                 ? (runtimeInfo.isAndroidNative && !permStatus.notifications
                   ? 'مفعّل بالتطبيق — اضغط هنا لمنح إذن إشعارات النظام'
-                  : 'مفعّلة — تصلك إشعارات الاكتمال والتحديثات والتنبيهات')
+                  : 'مفعّلة — تصلك التحديثات وإشعارات الاكتمال حتى والتطبيق مغلق')
                 : 'صامت — تم كتم إشعارات الاكتمال والتنبيهات تماماً',
               notificationsEnabled
                 ? (runtimeInfo.isAndroidNative && !permStatus.notifications
                   ? 'App On — grant Android OS notification permission'
-                  : 'On — transfer, update & popup alerts active')
+                  : 'On — closed-app update & completion alerts active')
                 : 'Muted — alerts & popup banners silenced'
             )}
           >
@@ -1214,13 +1283,38 @@ export default function MobileSettings({
           <MobileSettingRow
             icon={
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+                <path d="M1.42 9a16 16 0 0 1 21.16 0" />
+                <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+                <line x1="12" y1="20" x2="12.01" y2="20" />
+              </svg>
+            }
+            iconBg={settings.wifiOnly ? 'var(--m-warning-soft)' : 'var(--m-bg-surface-2)'}
+            iconColor={settings.wifiOnly ? 'var(--m-warning)' : 'var(--m-accent)'}
+            title={mt(isRtl, 'الرفع على Wi-Fi فقط', 'Wi-Fi Only Auto-Backup')}
+            subtitle={mt(
+              isRtl,
+              settings.wifiOnly ? 'توفير باقة الشريحة — يرفع عبر الواي فاي فقط' : 'يأخذ أقصى سرعة من الواي فاي أو بيانات 4G/5G تلقائياً',
+              settings.wifiOnly ? 'Saves mobile data — pauses background backup on cellular' : 'Auto max speed on Wi-Fi or 4G/5G mobile data'
+            )}
+          >
+            <MobileToggle
+              value={Boolean(settings.wifiOnly)}
+              onChange={handleToggleWifiOnly}
+              label={mt(isRtl, 'تبديل وضع Wi-Fi فقط', 'Toggle Wi-Fi Only')}
+            />
+          </MobileSettingRow>
+
+          <MobileSettingRow
+            icon={
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                 <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
               </svg>
             }
             iconBg="var(--m-success-soft)"
             iconColor="var(--m-success)"
             title={mt(isRtl, 'الوضع الخفيف السريع', 'Fast Lite Mode')}
-            subtitle={mt(isRtl, 'أداء فائق 60fps وتوفير البطارية والذاكرة', 'Reduces visual load on older phones')}
+            subtitle={mt(isRtl, 'سلاسة 60fps وتوفير البطارية والذاكرة للأجهزة الأقدم', 'Smooth 60fps & lower memory on older phones')}
             last={!onSwitchToDesktop}
           >
             <MobileToggle
@@ -1253,18 +1347,49 @@ export default function MobileSettings({
         </MobileCard>
       </section>
 
-      {/* ── GROUP 2: CLOUD, PERMISSIONS & IPHONE PWA ──────────────────────── */}
+      {/* ── GROUP 2: INTERACTIVE PERMISSIONS GRID, CLOUD & IPHONE PWA ─────── */}
       <section aria-label={mt(isRtl, 'السحابة والصلاحيات والآيفون', 'Cloud, Permissions & iPhone')}>
         <MobileSectionLabel
           isRtl={isRtl}
-          label={mt(isRtl, 'السحابة والصلاحيات وموقع الآيفون', 'Cloud, Permissions & iPhone')}
+          label={mt(isRtl, 'الصلاحيات والربط السحابي', 'Permissions & Cloud Setup')}
           action={
-            <MobileStatusPill tone={grantedPermsCount >= 3 ? 'success' : 'warning'} dot>
+            <MobileStatusPill tone={grantedPermsCount >= 4 ? 'success' : 'warning'} dot>
               <span className="m-tabular" dir="ltr">{grantedPermsCount}/{PERMISSION_ITEMS.length}</span>
             </MobileStatusPill>
           }
         />
-        <MobileCard padding="14px 16px">
+        <MobileCard padding="14px 16px" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {/* Interactive 5-Permission Health Chips */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingBottom: 6, borderBottom: '1px solid var(--m-border-subtle)' }}>
+            {PERMISSION_ITEMS.map((item) => {
+              const ok = Boolean(permStatus[item.key]);
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => handlePermissionChipTap(item.key)}
+                  className="m-press"
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: 999,
+                    border: `1px solid ${ok ? 'var(--m-success-border)' : 'var(--m-warning-border)'}`,
+                    background: ok ? 'var(--m-success-soft)' : 'var(--m-warning-soft)',
+                    color: ok ? 'var(--m-success)' : 'var(--m-warning)',
+                    fontSize: 11,
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                  }}
+                >
+                  <span>{ok ? '✓' : '✕'}</span>
+                  <span>{mt(isRtl, item.ar, item.en)}</span>
+                </button>
+              );
+            })}
+          </div>
+
           <MobileSettingRow
             icon={
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
@@ -1273,8 +1398,8 @@ export default function MobileSettings({
             }
             iconBg="var(--m-accent-soft)"
             iconColor="var(--m-accent)"
-            title={mt(isRtl, 'صلاحيات المعرض والملفات', 'Photos & Files Permissions')}
-            subtitle={mt(isRtl, 'مطلوبة للنقل السريع وحذف النسخ المحلية لتوفير المساحة', 'Needed for fast full scan & local cleanup')}
+            title={mt(isRtl, 'صلاحيات المعرض والملفات الشاملة', 'Photos & All-Files Permissions')}
+            subtitle={mt(isRtl, 'لازمة للنقل الكامل وحفظ المسارات الأصلية بالملي', 'Required for exact-folder restore & full cleanup')}
           >
             <div style={{ display: 'flex', gap: 6 }}>
               <MobileButton variant="primary" loading={isRequestingPerms} onClick={handleRequestAllPermissions} style={{ padding: '7px 11px', fontSize: 12 }}>
@@ -1357,11 +1482,11 @@ export default function MobileSettings({
         </MobileCard>
       </section>
 
-      {/* ── GROUP 3: SECURITY LOCK & BACKUP POLICY ─────────────────────────── */}
+      {/* ── GROUP 3: SECURITY LOCK & 3-POLICY PROTECTION CARDS ──────────────── */}
       <section aria-label={mt(isRtl, 'الأمان وسياسة النسخ', 'Security & Sync Policy')}>
         <MobileSectionLabel
           isRtl={isRtl}
-          label={mt(isRtl, 'الأمان وسياسة النسخ', 'Security & Sync Policy')}
+          label={mt(isRtl, 'الأمان وقفل الخزنة', 'Security & Sync Protection')}
           action={
             <MobileStatusPill tone={isDefaultPin ? 'warning' : 'success'} dot>
               {isDefaultPin ? mt(isRtl, 'PIN: 1234', 'Default: 1234') : mt(isRtl, `PIN (${pinLength})`, `Custom PIN`)}
@@ -1379,7 +1504,7 @@ export default function MobileSettings({
             iconBg="var(--m-accent-soft)"
             iconColor="var(--m-accent)"
             title={mt(isRtl, 'قفل البصمة ورمز PIN', 'Biometric & PIN Lock')}
-            subtitle={mt(isRtl, 'حماية الخزنة عند فتح التطبيق', 'Protect access on app launch')}
+            subtitle={mt(isRtl, 'حماية الخزنة والملفات عند فتح التطبيق', 'Protect access on app launch')}
           >
             <MobileToggle
               value={Boolean(settings.biometricLock)}
@@ -1388,10 +1513,15 @@ export default function MobileSettings({
             />
           </MobileSettingRow>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(115px, 1fr))', gap: 8 }}>
             <MobileButton variant="secondary" onClick={handleOpenPinSheet} style={{ fontSize: 12 }}>
-              {mt(isRtl, 'تغيير الرمز PIN', 'Change PIN')}
+              {mt(isRtl, 'تغيير PIN', 'Change PIN')}
             </MobileButton>
+            {!runtimeInfo.isAndroidNative && (
+              <MobileButton variant="secondary" loading={isEnrollingBio} onClick={handleEnrollBiometric} style={{ fontSize: 12 }}>
+                {webAuthnEnrolled ? mt(isRtl, 'تحديث Face ID', 'Re-enroll Bio') : mt(isRtl, 'تسجيل البصمة', 'Enroll Bio')}
+              </MobileButton>
+            )}
             <MobileButton variant="secondary" loading={isTestingBio} onClick={handleTestBiometric} style={{ fontSize: 12 }}>
               {mt(isRtl, 'اختبار البصمة', 'Test Biometric')}
             </MobileButton>
@@ -1403,10 +1533,10 @@ export default function MobileSettings({
           </div>
 
           <div style={{ borderTop: '1px solid var(--m-border-subtle)', paddingTop: 10 }}>
-            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--m-text-secondary)', marginBottom: 8, textAlign: 'start' }}>
-              {mt(isRtl, 'سياسة الحفظ التلقائية', 'Sync Protection Mode')}
+            <div style={{ fontSize: 12, fontWeight: 800, color: 'var(--m-text-primary)', marginBottom: 8, textAlign: 'start' }}>
+              {mt(isRtl, 'سياسة الحماية من الحذف التلقائي', 'Sync Protection Policy')}
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
               {SYNC_MODES.map((mode) => {
                 const selected = activeSyncMode === mode.id;
                 return (
@@ -1416,29 +1546,61 @@ export default function MobileSettings({
                     onClick={() => handleSelectSyncMode(mode.id)}
                     className="m-press"
                     style={{
-                      padding: '9px 6px',
+                      width: '100%',
+                      padding: '10px 12px',
                       borderRadius: 12,
                       background: selected ? 'var(--m-accent-soft)' : 'var(--m-bg-surface-2)',
                       border: `1.5px solid ${selected ? 'var(--m-accent)' : 'var(--m-border-subtle)'}`,
-                      color: selected ? 'var(--m-accent)' : 'var(--m-text-secondary)',
-                      fontSize: 11,
-                      fontWeight: selected ? 800 : 600,
-                      textAlign: 'center',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      textAlign: 'start',
                       cursor: 'pointer',
                     }}
                   >
-                    {mt(isRtl, mode.arTitle.split(' (')[0], mode.enTitle.split(' ')[0])}
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontSize: 12.5, fontWeight: 800, color: selected ? 'var(--m-accent)' : 'var(--m-text-primary)' }}>
+                        {mt(isRtl, mode.arTitle, mode.enTitle)}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--m-text-secondary)', marginTop: 2, lineHeight: 1.4 }}>
+                        {mt(isRtl, mode.arDesc, mode.enDesc)}
+                      </div>
+                    </div>
+                    <span style={{ fontSize: 15, fontWeight: 800, color: selected ? 'var(--m-accent)' : 'var(--m-text-muted)', flexShrink: 0 }}>
+                      {selected ? '✓' : '○'}
+                    </span>
                   </button>
                 );
               })}
             </div>
           </div>
+
+          <MobileSettingRow
+            icon={
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+            }
+            iconBg="var(--m-success-soft)"
+            iconColor="var(--m-success)"
+            title={mt(isRtl, 'بقاء النسخة السحابية عند المسح من الهاتف', 'Keep Cloud Backup on Phone Delete')}
+            subtitle={mt(isRtl, 'لا يُحذف ملفك من Drive أبداً عند حذفه محلياً', 'Protects Drive copies from local deletion')}
+            last
+          >
+            <MobileToggle
+              value={Boolean(settings.deleteFromPhoneKeepsCloud)}
+              onChange={() => handleToggleSafeguard('deleteFromPhoneKeepsCloud')}
+              label={mt(isRtl, 'حماية ملفات السحابة', 'Keep Cloud Copy')}
+              color="var(--m-success)"
+            />
+          </MobileSettingRow>
         </MobileCard>
       </section>
 
-      {/* ── GROUP 4: UPDATES, BACKUP RESTORE & CACHE RESET ────────────────── */}
+      {/* ── GROUP 4: UPDATES, SMART ORGANIZER & DANGER ZONE ────────────────── */}
       <section aria-label={mt(isRtl, 'التحديثات والتنظيف', 'Updates & Maintenance')}>
-        <MobileSectionLabel isRtl={isRtl} label={mt(isRtl, 'التحديثات والصيانة', 'Updates & Maintenance')} />
+        <MobileSectionLabel isRtl={isRtl} label={mt(isRtl, 'التحديثات والأدوات الذكية', 'Updates & Smart Tools')} />
         <MobileCard padding="14px 16px" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'flex', gap: 8 }}>
             <MobileButton variant="secondary" loading={isCheckingUpdates} onClick={handleCheckForUpdates} style={{ flex: 1, fontSize: 12.5 }}>
@@ -1455,16 +1617,26 @@ export default function MobileSettings({
             <MobileButton variant="secondary" loading={isDownloadingAll} onClick={handleDownloadAllFromCloud} style={{ flex: 1, fontSize: 12 }}>
               {isDownloadingAll
                 ? mt(isRtl, `تنزيل (${downloadProgress}%)`, `Restoring (${downloadProgress}%)`)
-                : mt(isRtl, `استعادة الكل (${uploadedFiles.length})`, `Restore All (${uploadedFiles.length})`)}
+                : mt(isRtl, `⬇️ استعادة الكل (${uploadedFiles.length})`, `⬇️ Restore All (${uploadedFiles.length})`)}
             </MobileButton>
             <MobileButton variant="secondary" loading={isFreeingSpace} onClick={handleFreeUpSpace} style={{ flex: 1, fontSize: 12 }}>
-              {mt(isRtl, 'تنظيف الكاش', 'Clear Cache')}
+              {mt(isRtl, '🧼 تنظيف الكاش', '🧼 Clear Cache')}
             </MobileButton>
           </div>
 
           {downloadSummary && (
-            <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--m-text-secondary)', textAlign: 'start' }}>
+            <div style={{ padding: '8px 10px', borderRadius: 10, background: 'var(--m-bg-surface-2)', fontSize: 11.5, fontWeight: 600, color: 'var(--m-text-secondary)', textAlign: 'start' }}>
               {downloadSummary.text}
+            </div>
+          )}
+
+          {lastCleanupResult && (
+            <div style={{ padding: '8px 10px', borderRadius: 10, background: 'var(--m-success-soft)', fontSize: 11.5, fontWeight: 700, color: 'var(--m-success)', textAlign: 'start' }}>
+              {mt(
+                isRtl,
+                `✓ آخر تنظيف: تفريغ ${lastCleanupResult.freedMB || 0} MB • محمي بالسحابة ${lastCleanupResult.backedUpCount || 0} ملف`,
+                `✓ Last cleanup: freed ${lastCleanupResult.freedMB || 0} MB • ${lastCleanupResult.backedUpCount || 0} backed up`
+              )}
             </div>
           )}
 
@@ -1487,9 +1659,9 @@ export default function MobileSettings({
                       `✓ تم فرز ${totalMoved}: ${res.movedMusic || 0} أغنية، عزل ${res.movedVoice || 0} تسجيل بـ .nomedia، ${res.movedPhotos || 0} صورة، ${res.movedVideos || 0} فيديو`,
                       `✓ Sorted ${totalMoved}: ${res.movedMusic || 0} songs, ${res.movedVoice || 0} voice muted (.nomedia), ${res.movedPhotos || 0} photos, ${res.movedVideos || 0} videos`
                     )
-                  : mt(isRtl, 'لا توجد ملفات مختلطة في Download/AuraSync حالياً', 'Download/AuraSync is already clean');
+                  : mt(isRtl, 'مجلد Download/AuraSync منظم بالفعل ولا يحتاج فرزاً', 'Download/AuraSync is already clean');
                 setDownloadSummary({ tone: totalMoved > 0 ? 'success' : 'info', text: msg });
-                notify(msg, totalMoved > 0 ? 'success' : 'info', { force: true });
+                notify(msg, totalMoved > 0 ? 'success' : 'info');
               }}
               style={{ fontSize: 12 }}
             >

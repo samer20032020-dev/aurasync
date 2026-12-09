@@ -2416,6 +2416,15 @@ async function runTests() {
     'mobileEngine encodes UTF-8 safe Google appProperties + full nested descriptions and preserves original mtime across restore'
   );
 
+  console.log('\n--- 56. Polished MobileSettings Control Hub (Interactive Permissions, Wi-Fi Toggle & Policy Cards) ---');
+  assert(
+    mSet47.includes('handleToggleWifiOnly') &&
+      mSet47.includes('handlePermissionChipTap') &&
+      mSet47.includes('handleToggleSafeguard') &&
+      mSet47.includes('Sync Protection Policy'),
+    'MobileSettings features upgraded Control Hub with Wi-Fi-only switch, interactive 5-permission health chips & full policy cards'
+  );
+
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);
   console.log('=====================================================\n');
