@@ -1459,11 +1459,25 @@ public class MainActivity extends Activity {
 
                         if (outStream == null) throw new RuntimeException("Unable to open Downloads destination");
 
-                        byte[] buf = new byte[16384];
+                        byte[] buf = new byte[131072];
+                        long readBytes = 0;
+                        long deltaBytes = 0;
+                        long lastDlProgress = System.currentTimeMillis();
                         int n;
                         try (InputStream in = conn.getInputStream()) {
                             while ((n = in.read(buf)) > 0) {
                                 outStream.write(buf, 0, n);
+                                readBytes += n;
+                                deltaBytes += n;
+                                long nowMs = System.currentTimeMillis();
+                                if (nowMs - lastDlProgress >= 250 && deltaBytes > 0) {
+                                    emitNativeDownloadProgress(transferId, readBytes, deltaBytes);
+                                    deltaBytes = 0;
+                                    lastDlProgress = nowMs;
+                                }
+                            }
+                            if (deltaBytes > 0) {
+                                emitNativeDownloadProgress(transferId, readBytes, deltaBytes);
                             }
                         } finally {
                             outStream.close();
@@ -1623,7 +1637,7 @@ public class MainActivity extends Activity {
                         if (total >= 0) {
                             conn.setFixedLengthStreamingMode(total);
                         } else {
-                            conn.setChunkedStreamingMode(65536);
+                            conn.setChunkedStreamingMode(262144);
                         }
                         if (headersJson != null && !headersJson.isEmpty()) {
                             JSONObject hdrs = new JSONObject(headersJson);
@@ -1634,7 +1648,7 @@ public class MainActivity extends Activity {
                             }
                         }
 
-                        byte[] buf = new byte[32768];
+                        byte[] buf = new byte[131072];
                         long sentBytes = 0;
                         long deltaBytes = 0;
                         long lastProgressAt = System.currentTimeMillis();
@@ -2161,6 +2175,24 @@ public class MainActivity extends Activity {
             obj.put("payload", payload != null ? payload : "");
             obj.put("status", httpCode);
             final String js = "if (window.onAuraSyncNativeUploadResult) { window.onAuraSyncNativeUploadResult(" + obj.toString() + "); }";
+            if (webView != null) {
+                webView.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        webView.evaluateJavascript(js, null);
+                    }
+                });
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void emitNativeDownloadProgress(final String transferId, final long readBytes, final long deltaBytes) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("transferId", transferId);
+            obj.put("readBytes", readBytes);
+            obj.put("deltaBytes", deltaBytes);
+            final String js = "if (window.onAuraSyncNativeDownloadProgress) { window.onAuraSyncNativeDownloadProgress(" + obj.toString() + "); }";
             if (webView != null) {
                 webView.post(new Runnable() {
                     @Override

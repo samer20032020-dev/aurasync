@@ -2271,14 +2271,13 @@ async function runTests() {
     'MobileSettings features redesigned layout with dedicated Quiet Notifications toggle'
   );
 
-  console.log('\n--- 48. 10x Parallel Uploads, Live Speed Meter & Persistent Quiet Notifications ---');
+  console.log('\n--- 48. Parallel Uploads, Live Speed Meter & Persistent Quiet Notifications ---');
   assert(
-    mEng47.includes('this.settings?.liteMode ? 5 : 10') &&
-      mEng47.includes('Math.min(12, Number(concurrency) || 10)') &&
+    mEng47.includes('_resolveTransferProfile') &&
       mEng47.includes('onAuraSyncNativeUploadProgress') &&
       mEng47.includes('speedText') &&
       mEng47.includes('isNotificationsEnabled'),
-    'mobileEngine supports 10 simultaneous uploads, live speed calculation, native byte progress & persistent notifications preference'
+    'mobileEngine supports high parallel uploads, live speed calculation, native byte progress & persistent notifications preference'
   );
   const javaBridge48 = fs.readFileSync(path.join(rootDir, 'mobile', 'android', 'src', 'com', 'aurasync', 'mobile', 'MainActivity.java'), 'utf8');
   assert(
@@ -2352,6 +2351,22 @@ async function runTests() {
     javaBridge48.includes('syncNotificationsPreference') &&
       mEng47.includes('syncNotificationsPreference'),
     'mobileEngine syncs user notifications preference directly with native Android JobScheduler'
+  );
+
+  console.log('\n--- 52. Auto Max-Speed Adaptive Engine (AIMD Scaling, 16MB Chunks & 128KB Native I/O) ---');
+  assert(
+    mEng47.includes('maxConcurrency: mode === \'restore\' ? 14 : 16') &&
+      mEng47.includes('16 * 1024 * 1024') &&
+      mEng47.includes('_onRateLimit') &&
+      mEng47.includes('onAuraSyncNativeDownloadProgress') &&
+      mEng47.includes('this._runParallelQueue(keyedItems, restoreProfile'),
+    'mobileEngine auto-scales transfer concurrency up to 16 with AIMD 429 throttle recovery and 16MB chunks'
+  );
+  assert(
+    javaBridge48.includes('new byte[131072]') &&
+      javaBridge48.includes('emitNativeDownloadProgress') &&
+      javaBridge48.includes('setChunkedStreamingMode(262144)'),
+    'MainActivity uses 128KB native buffers and streams live download progress bytes'
   );
 
   console.log('\n=====================================================');

@@ -228,6 +228,15 @@ class MobileEngine {
         if (delta > 0) this._recordTransferBytes(this._activeTransfer, delta);
       };
 
+      window.onAuraSyncNativeDownloadProgress = (prog) => {
+        if (!prog || !this._activeTransfer) return;
+        const delta = Number(prog.deltaBytes || 0);
+        if (delta > 0) {
+          this._activeTransfer._hadNativeDlProgress = true;
+          this._recordTransferBytes(this._activeTransfer, delta);
+        }
+      };
+
       window.onAuraSyncTransferCommand = (cmd) => {
         if (cmd === 'pause') this.pauseActiveTransfer();
         else if (cmd === 'resume') this.resumeActiveTransfer();
@@ -1360,8 +1369,9 @@ class MobileEngine {
 
     let offset = 0;
     let uploaded = null;
+    const chunkBytes = this._resolveTransferProfile('upload').googleChunk;
     while (offset < total) {
-      const end = Math.min(total, offset + GOOGLE_CHUNK_SIZE);
+      const end = Math.min(total, offset + chunkBytes);
       const chunk = fileObj.slice(offset, end);
       const putRes = await fetch(sessionUrl, {
         method: 'PUT',
@@ -1433,8 +1443,9 @@ class MobileEngine {
 
     let offset = 0;
     let uploaded = null;
+    const chunkBytes = this._resolveTransferProfile('upload').onedriveChunk;
     while (offset < total) {
-      const end = Math.min(total, offset + ONEDRIVE_CHUNK_SIZE);
+      const end = Math.min(total, offset + chunkBytes);
       const chunk = fileObj.slice(offset, end);
       const putRes = await fetch(session.uploadUrl, {
         method: 'PUT',
@@ -1482,9 +1493,10 @@ class MobileEngine {
     let offset = 0;
     let sessionId = null;
     let uploaded = null;
+    const chunkBytes = this._resolveTransferProfile('upload').dropboxChunk;
 
     while (offset < total) {
-      const end = Math.min(total, offset + DROPBOX_CHUNK_SIZE);
+      const end = Math.min(total, offset + chunkBytes);
       const chunk = fileObj.slice(offset, end);
       const isFirst = offset === 0;
       const isLast = end >= total;
@@ -2091,7 +2103,39 @@ class MobileEngine {
     this.clearPendingJob();
     this._activeTransfer = null;
     this.notifyListeners('transfer_progress', this.getTransferState());
+    try {
+      if (typeof window !== 'undefined' && window.AuraSyncAndroid?.stopBackgroundTransfer) {
+        window.AuraSyncAndroid.stopBackgroundTransfer();
+      }
+    } catch (_) {}
     return true;
+  }
+
+  _resolveTransferProfile(mode = 'upload') {
+    const conn = typeof navigator !== 'undefined'
+      ? (navigator.connection || navigator.mozConnection || navigator.webkitConnection)
+      : null;
+    const eff = String(conn?.effectiveType || '').toLowerCase();
+    const saveData = Boolean(conn?.saveData);
+    const downlink = Number(conn?.downlink || 0);
+    const isSlow = saveData || eff === 'slow-2g' || eff === '2g' || eff === '3g' || (downlink > 0 && downlink < 3);
+
+    if (this.settings?.liteMode || isSlow) {
+      return {
+        initialConcurrency: mode === 'restore' ? 5 : 6,
+        maxConcurrency: 8,
+        googleChunk: GOOGLE_CHUNK_SIZE,
+        onedriveChunk: ONEDRIVE_CHUNK_SIZE,
+        dropboxChunk: DROPBOX_CHUNK_SIZE
+      };
+    }
+    return {
+      initialConcurrency: mode === 'restore' ? 10 : 12,
+      maxConcurrency: mode === 'restore' ? 14 : 16,
+      googleChunk: 16 * 1024 * 1024,
+      onedriveChunk: 320 * 1024 * 30,
+      dropboxChunk: 16 * 1024 * 1024
+    };
   }
 
   async _waitIfPaused(ctrl) {
@@ -2116,34 +2160,83 @@ class MobileEngine {
     for (let attempt = 0; attempt < 3; attempt++) {
       await this._waitIfPaused(ctrl);
       try {
-        return await fn();
+        const res = await fn();
+        if (typeof ctrl?._onWorkerSuccess === 'function') ctrl._onWorkerSuccess();
+        return res;
       } catch (err) {
         lastErr = err;
         if (ctrl?.cancelled || err?.name === 'AbortError' || err?.isCancelled) {
           throw err;
         }
         const msg = String(err?.message || '');
-        const isTransient = /\b(429|500|502|503|504)\b|network|fetch|timed out|reset/i.test(msg);
+        const isRateLimit = /\b429\b|rate.?limit|userRateLimitExceeded/i.test(msg);
+        const isTransient = isRateLimit || /\b(500|502|503|504)\b|network|fetch|timed out|reset/i.test(msg);
+        if (isRateLimit && typeof ctrl?._onRateLimit === 'function') {
+          ctrl._onRateLimit();
+        }
         if (!isTransient || attempt === 2) throw err;
-        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        const baseWait = isRateLimit ? (900 * (attempt + 1) + Math.floor(Math.random() * 400)) : (400 * (attempt + 1));
+        await new Promise((r) => setTimeout(r, baseWait));
       }
     }
     throw lastErr;
   }
 
-  async _runParallelQueue(keyedItems, concurrency, workerFn, ctrl) {
-    const limit = Math.max(1, Math.min(12, Number(concurrency) || 10));
+  async _runParallelQueue(keyedItems, concurrencyOrProfile, workerFn, ctrl) {
+    const isProfile = concurrencyOrProfile && typeof concurrencyOrProfile === 'object';
+    const initRaw = isProfile ? concurrencyOrProfile.initialConcurrency : concurrencyOrProfile;
+    const maxRaw = isProfile ? concurrencyOrProfile.maxConcurrency : concurrencyOrProfile;
+    const maxLimit = Math.max(1, Math.min(16, Number(maxRaw) || 16));
+    let adaptiveCap = Math.max(1, Math.min(maxLimit, Number(initRaw) || 12));
+    let inFlight = 0;
+    let streak = 0;
+    const capWaiters = [];
+    const wakeAll = () => {
+      while (capWaiters.length > 0 && inFlight < adaptiveCap) {
+        const w = capWaiters.shift();
+        try { w(); } catch (_) {}
+      }
+    };
+    if (ctrl) {
+      ctrl._onWorkerSuccess = () => {
+        streak += 1;
+        if (streak >= 8 && adaptiveCap < maxLimit) {
+          streak = 0;
+          adaptiveCap += 1;
+          wakeAll();
+        }
+      };
+      ctrl._onRateLimit = () => {
+        streak = 0;
+        adaptiveCap = Math.max(4, Math.floor(adaptiveCap * 0.65));
+      };
+    }
+
     let nextIdx = 0;
-    const workers = Array.from({ length: Math.min(limit, keyedItems.length) }, async () => {
+    const workerCount = Math.min(maxLimit, keyedItems.length);
+    const workers = Array.from({ length: workerCount }, async () => {
       while (nextIdx < keyedItems.length) {
+        while (inFlight >= adaptiveCap && !ctrl?.cancelled && nextIdx < keyedItems.length) {
+          await new Promise((resolve) => capWaiters.push(resolve));
+        }
         await this._waitIfPaused(ctrl);
         const currentIdx = nextIdx++;
         if (currentIdx >= keyedItems.length) break;
         const entry = keyedItems[currentIdx];
-        await workerFn(entry, currentIdx);
+        inFlight += 1;
+        try {
+          await workerFn(entry, currentIdx);
+        } finally {
+          inFlight -= 1;
+          wakeAll();
+        }
       }
     });
     await Promise.all(workers);
+    if (ctrl) {
+      delete ctrl._onWorkerSuccess;
+      delete ctrl._onRateLimit;
+    }
   }
 
   async uploadFilesReal(rawFiles, onProgress = null, options = {}) {
@@ -2181,7 +2274,9 @@ class MobileEngine {
       : { ctrl: options._ctrl, keyedItems: fileArray.map((item, idx) => ({ item, key: options._keys?.[idx] || `k_${idx}` })) };
     const { ctrl, keyedItems } = started;
 
-    const concurrency = Number(options.concurrency) || (this.settings?.liteMode ? 5 : 10);
+    const speedProfile = options.concurrency
+      ? { initialConcurrency: Number(options.concurrency), maxConcurrency: Number(options.concurrency) }
+      : this._resolveTransferProfile('upload');
     const uploadedResults = [];
     const failedResults = [];
     let pendingSaves = 0;
@@ -2202,7 +2297,7 @@ class MobileEngine {
     };
 
     try {
-      await this._runParallelQueue(keyedItems, concurrency, async ({ item: f, key }, i) => {
+      await this._runParallelQueue(keyedItems, speedProfile, async ({ item: f, key }, i) => {
         if (ctrl.cancelled) return;
         ctrl.currentName = f?.name || '';
         const emitProg = (pctOverride = null) => {
@@ -2503,8 +2598,9 @@ class MobileEngine {
     const { ctrl, keyedItems } = this._startTransferControl('restore', files);
     let succeeded = 0;
     let lastErr = null;
+    const restoreProfile = this._resolveTransferProfile('restore');
     try {
-      await this._runParallelQueue(keyedItems, 4, async ({ item: file, key }) => {
+      await this._runParallelQueue(keyedItems, restoreProfile, async ({ item: file, key }) => {
         if (ctrl.cancelled) return;
         ctrl.currentName = file?.name || '';
         ctrl.percent = Math.min(99, Math.max(1, Math.round((ctrl.done / Math.max(1, ctrl.total)) * 100)));
@@ -2512,7 +2608,9 @@ class MobileEngine {
         this._emitTransferProgress(ctrl, false);
         try {
           await this._runWithTransientRetry(() => this.downloadCloudFile(file), ctrl);
-          this._recordTransferBytes(ctrl, Math.round(Math.max(0.1, Number(file?.sizeMB) || 0.25) * 1048576));
+          if (!ctrl._hadNativeDlProgress) {
+            this._recordTransferBytes(ctrl, Math.round(Math.max(0.1, Number(file?.sizeMB) || 0.25) * 1048576));
+          }
           succeeded++;
           ctrl.done++;
           ctrl.remainingMap.delete(key);
