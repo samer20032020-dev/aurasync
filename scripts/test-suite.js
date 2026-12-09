@@ -2461,6 +2461,14 @@ async function runTests() {
     'mobileEngine, MobileHome & MobileSettings prevent duplicate uploads/restores and provide 1-tap device+cloud duplicate & broken-file cleanup'
   );
 
+  console.log('\n--- 60. Built-in Zero-Setup Google Web OAuth Client for iPhone Safari PWA ---');
+  assert(
+    mEng47.includes('googleWeb:') &&
+      mEng47.includes('48612524381-re98ummp5v5ir13fdg21akgt91rkcc33.apps.googleusercontent.com') &&
+      mEng47.includes("response_type: 'token'"),
+    'mobileEngine embeds public Google Web Client ID and secretless token flow so iPhone PWA signs in without custom Console keys'
+  );
+
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);
   console.log('=====================================================\n');

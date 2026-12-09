@@ -92,6 +92,7 @@ async function createPkcePair() {
 
 const DEFAULT_OAUTH_CLIENTS = {
   google: '1039981538650-bu9bqsi2kj3pl1vuaef58ag75qlgka8m.apps.googleusercontent.com',
+  googleWeb: '48612524381-re98ummp5v5ir13fdg21akgt91rkcc33.apps.googleusercontent.com',
   onedrive: 'a7a2023e-78b4-44a6-a92f-13265d31a89b',
   dropbox: ''
 };
@@ -857,15 +858,14 @@ class MobileEngine {
   async startWebOAuth(providerId) {
     const prov = String(providerId || 'onedrive').toLowerCase();
     const custom = this.getCustomOAuthConfig(prov);
-    const redirectUri = `${window.location.origin}${window.location.pathname}`;
+    const rawPath = String(window.location.pathname || '/');
+    const cleanPath = rawPath.endsWith('/index.html') ? rawPath.slice(0, -'index.html'.length) : rawPath;
+    const redirectUri = `${window.location.origin}${cleanPath}`;
     const pkce = await createPkcePair();
 
-    const clientId = custom.clientId || DEFAULT_OAUTH_CLIENTS[prov] || '';
+    const clientId = custom.clientId || (prov === 'google' ? DEFAULT_OAUTH_CLIENTS.googleWeb : DEFAULT_OAUTH_CLIENTS[prov]) || '';
     if (!clientId) {
       throw new Error(prov === 'dropbox' ? 'Dropbox App Key required in Settings' : 'Client ID required');
-    }
-    if (prov === 'google' && !custom.clientId) {
-      throw new Error('Google_WEB_CLIENT_REQUIRED');
     }
 
     const pkcePayload = JSON.stringify({
@@ -908,7 +908,7 @@ class MobileEngine {
         state: pkce.state
       });
       authUrl = `https://www.dropbox.com/oauth2/authorize?${q.toString()}`;
-    } else {
+    } else if (custom.clientSecret) {
       const q = new URLSearchParams({
         client_id: clientId,
         redirect_uri: redirectUri,
@@ -918,6 +918,18 @@ class MobileEngine {
         prompt: 'consent',
         code_challenge: pkce.challenge,
         code_challenge_method: pkce.method,
+        state: pkce.state
+      });
+      authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${q.toString()}`;
+    } else {
+      // Built-in secretless Web flow for iPhone Safari & PWA (no client_secret exposed in public bundle)
+      const q = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: 'token',
+        scope: 'openid email profile https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive',
+        include_granted_scopes: 'true',
+        prompt: 'select_account consent',
         state: pkce.state
       });
       authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${q.toString()}`;
@@ -963,8 +975,21 @@ class MobileEngine {
     }
 
     if (hashToken) {
+      const hashState = hashParams.get('state');
+      if (savedPkce?.state && hashState && hashState !== savedPkce.state) {
+        this.notifyListeners('auth_error', 'OAuth state mismatch');
+        const e = new Error('OAuth state mismatch');
+        e._notified = true;
+        throw e;
+      }
       const prov = savedPkce?.provider || hashParams.get('provider') || 'google';
-      return this.importSessionToken({ provider: prov, accessToken: hashToken });
+      const expiresIn = Number(hashParams.get('expires_in') || 3599);
+      return this.importSessionToken({
+        provider: prov,
+        accessToken: hashToken,
+        expires_in: expiresIn,
+        clientId: savedPkce?.clientId || (prov === 'google' ? DEFAULT_OAUTH_CLIENTS.googleWeb : undefined)
+      });
     }
 
     if (code) {
