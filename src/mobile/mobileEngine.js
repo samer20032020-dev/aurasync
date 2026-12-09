@@ -2586,6 +2586,55 @@ class MobileEngine {
     return { nativeSupported: false, permissionGranted: false, hasAllFilesAccess: false, categories: null, items: [], count: 0, totalBytes: 0, totalMB: 0 };
   }
 
+  groupScannedItemsByFolder(scanResult) {
+    const items = Array.isArray(scanResult?.items) ? scanResult.items : [];
+    const map = new Map();
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (!it) continue;
+      const rawPath = String(it.filePath || '').replace(/\\/g, '/');
+      let folderKey = 'device';
+      let folderName = 'ملفات عامة';
+      if (rawPath) {
+        const cleaned = rawPath
+          .replace(/^\/storage\/emulated\/\d+\//i, '')
+          .replace(/^\/sdcard\//i, '')
+          .replace(/^\/storage\/[^/]+\//i, '');
+        const parts = cleaned.split('/').filter(Boolean);
+        if (parts.length <= 1) {
+          folderKey = '__root__';
+          folderName = 'المجلد الرئيسي (Root)';
+        } else if (parts[0].toLowerCase() === 'android' && parts[1]?.toLowerCase() === 'media' && parts.length > 3) {
+          folderKey = `${parts[0]}/${parts[1]}/${parts[2]}`;
+          folderName = parts[2];
+        } else {
+          folderKey = parts[0];
+          folderName = parts[0];
+        }
+      } else if (it.type) {
+        folderKey = `cat_${it.type}`;
+        folderName = it.type.toUpperCase();
+      }
+
+      let group = map.get(folderKey);
+      if (!group) {
+        group = { key: folderKey, name: folderName, count: 0, totalBytes: 0, totalMB: 0, items: [] };
+        map.set(folderKey, group);
+      }
+      const bytes = Number(it.sizeBytes || Math.round((Number(it.sizeMB) || 0) * 1048576));
+      group.count += 1;
+      group.totalBytes += bytes;
+      group.items.push(it);
+    }
+
+    const result = Array.from(map.values()).map((g) => ({
+      ...g,
+      totalMB: Math.round((g.totalBytes / 1048576) * 10) / 10
+    }));
+    result.sort((a, b) => b.totalBytes - a.totalBytes);
+    return result;
+  }
+
   async moveAndFreeSpace(rawItems = null, onProgress = null, options = {}) {
     let sourceList = rawItems ? Array.from(rawItems) : [];
     const hasNativeDelete = typeof window !== 'undefined' && Boolean(window.AuraSyncAndroid?.deleteLocalItem);

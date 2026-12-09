@@ -19,7 +19,7 @@ const CLOUD_OPTIONS = [
 ];
 
 export default function MobileHome({
-  version = '1.0.78',
+  version = '1.0.79',
   theme = 'dark',
   isDark: isDarkProp,
   liteMode: liteModeProp,
@@ -41,6 +41,7 @@ export default function MobileHome({
 
   const galleryInputRef = useRef(null);
   const anyFilesInputRef = useRef(null);
+  const folderInputRef = useRef(null);
   const pendingConnectRef = useRef({ providerId: null, customLabel: '' });
   const returnTimerRef = useRef(null);
 
@@ -75,6 +76,9 @@ export default function MobileHome({
   const [moveResult, setMoveResult] = useState(null);
   const [showMoveSheet, setShowMoveSheet] = useState(false);
   const [showCopySheet, setShowCopySheet] = useState(false);
+  const [showRestoreSheet, setShowRestoreSheet] = useState(false);
+  const [transferScope, setTransferScope] = useState('all'); // 'all' | 'folders'
+  const [selectedFolders, setSelectedFolders] = useState(() => new Set());
   const [showAccountsSheet, setShowAccountsSheet] = useState(false);
   const [deviceScan, setDeviceScan] = useState(null);
   const [storageInfo, setStorageInfo] = useState(() => mobileEngine.getDeviceStorageInfo?.() || { nativeSupported: false });
@@ -372,7 +376,7 @@ export default function MobileHome({
     }
   }, [accounts, isRtl, notifyToast]);
 
-  const executeNativeFullBatch = useCallback(async (mode) => {
+  const executeNativeFullBatch = useCallback(async (mode, overrideItems = null) => {
     if (!accounts || accounts.length === 0) {
       setAddSheetError('');
       setShowAddModal(true);
@@ -390,18 +394,21 @@ export default function MobileHome({
     setGalleryCurrentFile(mt(isRtl, 'جاري فحص المعرض وملفات الجهاز...', 'Scanning device gallery & files...'));
 
     try {
-      const scan = mobileEngine.scanDeviceMediaAndFiles();
-      if (!scan.permissionGranted) {
-        setIsBackingUpGallery(false);
-        if (window.AuraSyncAndroid?.requestStoragePermissions) {
-          window.AuraSyncAndroid.requestStoragePermissions();
+      let items = Array.isArray(overrideItems) && overrideItems.length > 0 ? overrideItems : null;
+      if (!items) {
+        const scan = mobileEngine.scanDeviceMediaAndFiles();
+        if (!scan.permissionGranted) {
+          setIsBackingUpGallery(false);
+          if (window.AuraSyncAndroid?.requestStoragePermissions) {
+            window.AuraSyncAndroid.requestStoragePermissions();
+          }
+          if (notifyToast) {
+            notifyToast(mt(isRtl, 'يرجى منح صلاحية الوصول للصور والملفات أولاً', 'Please grant storage & media permissions first'), 'warn');
+          }
+          return;
         }
-        if (notifyToast) {
-          notifyToast(mt(isRtl, 'يرجى منح صلاحية الوصول للصور والملفات أولاً', 'Please grant storage & media permissions first'), 'warn');
-        }
-        return;
+        items = scan.items || [];
       }
-      const items = scan.items || [];
       if (items.length === 0) {
         setIsBackingUpGallery(false);
         if (notifyToast) {
@@ -462,6 +469,8 @@ export default function MobileHome({
       setShowAddModal(true);
       return;
     }
+    setTransferScope('all');
+    setSelectedFolders(new Set());
     if (runtimeInfo.isAndroidNative) {
       setDeviceScan(mobileEngine.scanDeviceMediaAndFiles());
     }
@@ -481,11 +490,218 @@ export default function MobileHome({
       setShowAddModal(true);
       return;
     }
+    setTransferScope('all');
+    setSelectedFolders(new Set());
     if (runtimeInfo.isAndroidNative) {
       setDeviceScan(mobileEngine.scanDeviceMediaAndFiles());
     }
     setShowCopySheet(true);
   }, [accounts, isRtl, notifyToast, runtimeInfo.isAndroidNative]);
+
+  const executeQuickCategoryRestore = useCallback(async (catKey) => {
+    const subset = catKey === 'all'
+      ? uploadedFiles
+      : uploadedFiles.filter((f) => {
+          const t = f.type || mobileEngine.classifyFileType(f.name);
+          if (catKey === 'doc') return t !== 'image' && t !== 'video' && t !== 'audio';
+          return t === catKey;
+        });
+    if (!subset || subset.length === 0) {
+      if (notifyToast) notifyToast(mt(isRtl, 'لا توجد ملفات في هذا القسم حالياً', 'No files in this category yet'), 'info');
+      return;
+    }
+    setShowRestoreSheet(false);
+    triggerHaptic(25);
+    if (notifyToast) {
+      notifyToast(
+        mt(isRtl, `بدء استعادة ${subset.length.toLocaleString()} ملف...`, `Starting restore of ${subset.length.toLocaleString()} file(s)...`),
+        'info'
+      );
+    }
+    try {
+      const doneCount = await mobileEngine.downloadAllCloudFiles(null, subset);
+      triggerHaptic(45);
+      if (notifyToast) {
+        notifyToast(
+          mt(isRtl, `✓ تمت استعادة ${doneCount.toLocaleString()} ملف بنجاح`, `✓ Restored ${doneCount.toLocaleString()} file(s)`),
+          'success'
+        );
+      }
+    } catch (err) {
+      if (!err?.isCancelled && notifyToast) {
+        notifyToast(err?.message || mt(isRtl, 'تعذر إتمام الاستعادة', 'Restore failed'), 'warn');
+      }
+    }
+  }, [uploadedFiles, isRtl, notifyToast]);
+
+  const scannedFolders = useMemo(
+    () => mobileEngine.groupScannedItemsByFolder?.(deviceScan) || [],
+    [deviceScan]
+  );
+
+  const selectedFolderPayload = useMemo(() => {
+    const items = [];
+    let totalBytes = 0;
+    for (const f of scannedFolders) {
+      if (selectedFolders.has(f.key)) {
+        for (const it of f.items) items.push(it);
+        totalBytes += f.totalBytes;
+      }
+    }
+    return { items, count: items.length, totalMB: Math.round((totalBytes / 1048576) * 10) / 10 };
+  }, [scannedFolders, selectedFolders]);
+
+  const restoreCategoryStats = useMemo(() => {
+    const stats = { image: 0, video: 0, audio: 0, doc: 0 };
+    for (const f of uploadedFiles) {
+      const t = f.type || mobileEngine.classifyFileType(f.name);
+      if (t === 'image') stats.image += 1;
+      else if (t === 'video') stats.video += 1;
+      else if (t === 'audio') stats.audio += 1;
+      else stats.doc += 1;
+    }
+    return stats;
+  }, [uploadedFiles]);
+
+  const renderScopeSelectorAndFolders = (mode) => {
+    if (!runtimeInfo.isAndroidNative || !deviceScan?.permissionGranted) return null;
+    const isMove = mode === 'move';
+    return (
+      <>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+          <button
+            type="button"
+            onClick={() => { triggerHaptic(10); setTransferScope('all'); }}
+            style={{
+              padding: '10px 8px',
+              borderRadius: 12,
+              border: `1.5px solid ${transferScope === 'all' ? 'var(--m-accent)' : 'var(--m-border-subtle)'}`,
+              background: transferScope === 'all' ? 'var(--m-accent-soft)' : 'var(--m-bg-surface-2)',
+              color: transferScope === 'all' ? 'var(--m-accent)' : 'var(--m-text-secondary)',
+              fontSize: 12,
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+          >
+            {isMove
+              ? mt(isRtl, `📱 نقل كامل (${deviceScan.count})`, `📱 Full Phone (${deviceScan.count})`)
+              : mt(isRtl, `📱 نسخ كامل (${deviceScan.count})`, `📱 Full Backup (${deviceScan.count})`)}
+          </button>
+          <button
+            type="button"
+            onClick={() => { triggerHaptic(10); setTransferScope('folders'); }}
+            style={{
+              padding: '10px 8px',
+              borderRadius: 12,
+              border: `1.5px solid ${transferScope === 'folders' ? 'var(--m-accent)' : 'var(--m-border-subtle)'}`,
+              background: transferScope === 'folders' ? 'var(--m-accent-soft)' : 'var(--m-bg-surface-2)',
+              color: transferScope === 'folders' ? 'var(--m-accent)' : 'var(--m-text-secondary)',
+              fontSize: 12,
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+          >
+            {mt(isRtl, `📁 اختيار مجلدات (${scannedFolders.length})`, `📁 Pick Folders (${scannedFolders.length})`)}
+          </button>
+        </div>
+
+        {transferScope === 'all' ? (
+          <>
+            {renderScanBreakdownCard(
+              isMove
+                ? 'سيتم رفع المعرض والتحميلات والمستندات والملفات إلى Drive ثم حذف النسخ المحلية لتوفير هذه المساحة.'
+                : 'سيتم نسخ كل الصور والفيديوهات والتحميلات والمستندات والملفات إلى Drive مع إبقائها على هاتفك.',
+              isMove
+                ? 'Uploads photos, videos, downloads, APKs, archives & docs to Drive, then clears local copies.'
+                : 'Copies photos, videos, downloads, APKs, archives & docs to Drive while keeping local copies.'
+            )}
+            <MobileButton variant="primary" fullWidth onClick={() => executeNativeFullBatch(mode)}>
+              {isMove
+                ? mt(isRtl, `ابدأ النقل الكامل والمسح الآن (${deviceScan.count})`, `Move All & Free Space (${deviceScan.count})`)
+                : mt(isRtl, `نسخ كل الهاتف الآن (${deviceScan.count} ملف)`, `Backup Entire Phone (${deviceScan.count})`)}
+            </MobileButton>
+          </>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--m-text-secondary)' }}>
+                {isMove
+                  ? mt(isRtl, 'اختر المجلدات لنقلها كاملة:', 'Select folders to move completely:')
+                  : mt(isRtl, 'اختر المجلدات لنسخها كاملة:', 'Select folders to copy completely:')}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedFolders.size === scannedFolders.length) setSelectedFolders(new Set());
+                  else setSelectedFolders(new Set(scannedFolders.map((f) => f.key)));
+                }}
+                style={{ background: 'none', border: 'none', color: 'var(--m-accent)', fontSize: 11.5, fontWeight: 800, cursor: 'pointer' }}
+              >
+                {selectedFolders.size === scannedFolders.length ? mt(isRtl, 'إلغاء الكل', 'Clear') : mt(isRtl, 'تحديد الكل', 'Select All')}
+              </button>
+            </div>
+            <div style={{ maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {scannedFolders.map((folder) => {
+                const checked = selectedFolders.has(folder.key);
+                return (
+                  <button
+                    key={folder.key}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(8);
+                      setSelectedFolders((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(folder.key)) next.delete(folder.key);
+                        else next.add(folder.key);
+                        return next;
+                      });
+                    }}
+                    style={{
+                      width: '100%',
+                      padding: '9px 11px',
+                      borderRadius: 11,
+                      border: `1.5px solid ${checked ? 'var(--m-accent)' : 'var(--m-border-subtle)'}`,
+                      background: checked ? 'var(--m-accent-soft)' : 'var(--m-bg-surface-2)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      cursor: 'pointer',
+                      textAlign: 'start',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      <span style={{ fontSize: 15 }}>{checked ? '☑️' : '⬜'}</span>
+                      <span dir="ltr" style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--m-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        📁 {folder.name}
+                      </span>
+                    </div>
+                    <span className="m-tabular" dir="ltr" style={{ fontSize: 11, fontWeight: 700, color: 'var(--m-text-secondary)', flexShrink: 0 }}>
+                      {folder.count} • {folder.totalMB} MB
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <MobileButton
+              variant="primary"
+              fullWidth
+              disabled={selectedFolderPayload.count === 0}
+              onClick={() => executeNativeFullBatch(mode, selectedFolderPayload.items)}
+            >
+              {selectedFolderPayload.count > 0
+                ? mt(
+                    isRtl,
+                    `${isMove ? 'نقل ومسح المحدد' : 'نسخ المجلدات المحددة'} (${selectedFolderPayload.count} ملف • ${selectedFolderPayload.totalMB} MB)`,
+                    `${isMove ? 'Move' : 'Copy'} Selected (${selectedFolderPayload.count} • ${selectedFolderPayload.totalMB} MB)`
+                  )
+                : mt(isRtl, 'اختر مجلداً واحداً على الأقل', 'Select at least 1 folder')}
+            </MobileButton>
+          </div>
+        )}
+      </>
+    );
+  };
 
   const handleStartAnyFilesUpload = useCallback((mode = 'copy') => {
     triggerHaptic(20);
@@ -711,6 +927,15 @@ export default function MobileHome({
         ref={anyFilesInputRef}
         type="file"
         multiple
+        style={{ display: 'none' }}
+        onChange={handleSelectedFilesUpload}
+      />
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        webkitdirectory=""
+        directory=""
         style={{ display: 'none' }}
         onChange={handleSelectedFilesUpload}
       />
@@ -988,7 +1213,11 @@ export default function MobileHome({
           type="button"
           onClick={() => {
             triggerHaptic(20);
-            if (onNavigateTab) onNavigateTab('files');
+            if (uploadedFiles.length > 0) {
+              setShowRestoreSheet(true);
+            } else if (onNavigateTab) {
+              onNavigateTab('files');
+            }
           }}
           className="m-card m-press"
           style={{
@@ -1165,17 +1394,14 @@ export default function MobileHome({
       <MobileBottomSheet
         open={showMoveSheet}
         onClose={() => setShowMoveSheet(false)}
-        title={mt(isRtl, 'نقل المعرض وكل الملفات ومسحها', 'Move Everything & Free Space')}
+        title={mt(isRtl, 'نقل المعرض والملفات ومسحها', 'Move to Drive & Free Space')}
         subtitle={mt(isRtl, 'لن يُمسح أي ملف قبل تأكيد حفظه 100% في السحابة', 'No file is deleted until 100% verified in Cloud')}
         closeLabel={mt(isRtl, 'إغلاق', 'Close')}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, textAlign: 'start' }}>
           {runtimeInfo.isAndroidNative ? (
             deviceScan && deviceScan.permissionGranted ? (
-              renderScanBreakdownCard(
-                'سيتم رفع المعرض والتحميلات والمستندات والملفات إلى Drive ثم حذف النسخ المحلية لتوفير هذه المساحة.',
-                'Uploads photos, videos, downloads, APKs, archives & docs to Drive, then clears local copies.'
-              )
+              renderScopeSelectorAndFolders('move')
             ) : (
               <MobileButton
                 variant="secondary"
@@ -1195,16 +1421,10 @@ export default function MobileHome({
             <div style={{ fontSize: 12.5, color: 'var(--m-text-secondary)', lineHeight: 1.6 }}>
               {mt(
                 isRtl,
-                'على الآيفون والويب: اختر صورك أو ملفاتك لحفظها فوراً في Drive ثم حذفها بأمان من تطبيق الصور لتوفير المساحة.',
-                'On iPhone & Web: pick your Photos or Files to upload safely to Drive, then remove them from Photos.'
+                'على الآيفون والويب: اختر صورك أو مجلداتك لحفظها فوراً في Drive ثم حذفها بأمان من تطبيق الصور لتوفير المساحة.',
+                'On iPhone & Web: pick Photos or whole Folders to upload safely to Drive, then clear local copies.'
               )}
             </div>
-          )}
-
-          {runtimeInfo.isAndroidNative && deviceScan?.permissionGranted && (
-            <MobileButton variant="primary" fullWidth onClick={() => executeNativeFullBatch('move')}>
-              {mt(isRtl, `ابدأ النقل والمسح الآن (${deviceScan.count})`, `Move & Free Space Now (${deviceScan.count})`)}
-            </MobileButton>
           )}
 
           <MobileButton
@@ -1219,8 +1439,20 @@ export default function MobileHome({
             {mt(isRtl, 'اختيار من ألبوم الصور والفيديو', 'Choose from Photo Library')}
           </MobileButton>
 
+          <MobileButton
+            variant="secondary"
+            fullWidth
+            onClick={() => {
+              transferModeRef.current = 'move';
+              setShowMoveSheet(false);
+              folderInputRef.current?.click();
+            }}
+          >
+            {mt(isRtl, '📁 اختيار مجلد كامل من الجهاز', '📁 Pick Whole Folder from Device')}
+          </MobileButton>
+
           <MobileButton variant="secondary" fullWidth onClick={() => handleStartAnyFilesUpload('move')}>
-            {mt(isRtl, 'اختيار كل الملفات والمجلدات', 'Choose All Files / Documents')}
+            {mt(isRtl, 'اختيار ملفات أو مستندات محددة', 'Choose Files / Documents')}
           </MobileButton>
         </div>
       </MobileBottomSheet>
@@ -1229,24 +1461,18 @@ export default function MobileHome({
       <MobileBottomSheet
         open={showCopySheet}
         onClose={() => setShowCopySheet(false)}
-        title={mt(isRtl, 'نسخ كل شي إلى Drive (يبقى بالهاتف)', 'Copy Everything & Keep on Phone')}
+        title={mt(isRtl, 'نسخ إلى Drive (يبقى بالهاتف)', 'Copy Everything & Keep on Phone')}
         subtitle={mt(isRtl, 'حفظ مزدوج بدون مسح أي ملف من هاتفك', 'Zero-Deletion backup — keeps local copies')}
         closeLabel={mt(isRtl, 'إغلاق', 'Close')}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {renderScanBreakdownCard(
-            'سيتم نسخ كل الصور والفيديوهات والتحميلات والمستندات والملفات إلى Drive مع إبقائها على هاتفك.',
-            'Copies photos, videos, downloads, APKs, archives & docs to Drive while keeping local copies.'
-          )}
-          {runtimeInfo.isAndroidNative && (
-            <MobileButton variant="primary" fullWidth onClick={() => executeNativeFullBatch('copy')}>
-              {mt(
-                isRtl,
-                deviceScan?.permissionGranted ? `نسخ كل الهاتف الآن (${deviceScan.count} ملف)` : 'فحص ونسخ كل المعرض والملفات',
-                deviceScan?.permissionGranted ? `Backup Entire Phone (${deviceScan.count})` : 'Scan & Copy Entire Phone'
+          {runtimeInfo.isAndroidNative && deviceScan?.permissionGranted
+            ? renderScopeSelectorAndFolders('copy')
+            : runtimeInfo.isAndroidNative && (
+                <MobileButton variant="primary" fullWidth onClick={() => executeNativeFullBatch('copy')}>
+                  {mt(isRtl, 'فحص ونسخ كل المعرض والملفات', 'Scan & Copy Entire Phone')}
+                </MobileButton>
               )}
-            </MobileButton>
-          )}
           <MobileButton
             variant={runtimeInfo.isAndroidNative ? 'secondary' : 'primary'}
             fullWidth
@@ -1258,9 +1484,63 @@ export default function MobileHome({
           >
             {mt(isRtl, 'نسخ الصور والفيديوهات من المعرض', 'Select Photos & Videos')}
           </MobileButton>
+          <MobileButton
+            variant="secondary"
+            fullWidth
+            onClick={() => {
+              transferModeRef.current = 'copy';
+              setShowCopySheet(false);
+              folderInputRef.current?.click();
+            }}
+          >
+            {mt(isRtl, '📁 نسخ مجلد كامل من الجهاز', '📁 Copy Whole Folder')}
+          </MobileButton>
           <MobileButton variant="secondary" fullWidth onClick={() => handleStartAnyFilesUpload('copy')}>
             {mt(isRtl, 'نسخ أي ملفات أو مستندات', 'Select Files & Documents')}
           </MobileButton>
+        </div>
+      </MobileBottomSheet>
+
+      {/* ─── QUICK CATEGORY RESTORE SHEET (ACTION 3) ─── */}
+      <MobileBottomSheet
+        open={showRestoreSheet}
+        onClose={() => setShowRestoreSheet(false)}
+        title={mt(isRtl, 'استعادة وتنزيل من السحابة', 'Restore & Download by Category')}
+        subtitle={mt(isRtl, 'استعد قسماً كاملاً بنقرة واحدة بدون تحديد ملف تلو الآخر', 'Restore entire categories in 1 tap instead of 1 by 1')}
+        closeLabel={mt(isRtl, 'إغلاق', 'Close')}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+          {[
+            { key: 'audio', icon: '🎵', ar: 'استعادة كل الصوتيات', en: 'Restore All Audio', count: restoreCategoryStats.audio },
+            { key: 'image', icon: '🖼️', ar: 'استعادة كل الصور', en: 'Restore All Photos', count: restoreCategoryStats.image },
+            { key: 'video', icon: '🎬', ar: 'استعادة كل الفيديوهات', en: 'Restore All Videos', count: restoreCategoryStats.video },
+            { key: 'doc',   icon: '📄', ar: 'استعادة كل المستندات والملفات', en: 'Restore All Docs & APKs', count: restoreCategoryStats.doc },
+            { key: 'all',   icon: '☁️', ar: 'استعادة جميع الملفات بالكامل', en: 'Restore Everything', count: uploadedFiles.length },
+          ]
+            .filter((row) => row.count > 0)
+            .map((row) => (
+              <MobileButton
+                key={row.key}
+                variant={row.key === 'all' ? 'primary' : 'secondary'}
+                fullWidth
+                onClick={() => executeQuickCategoryRestore(row.key)}
+              >
+                {row.icon} {mt(isRtl, row.ar, row.en)} ({row.count.toLocaleString()})
+              </MobileButton>
+            ))}
+
+          {onNavigateTab && (
+            <MobileButton
+              variant="ghost"
+              fullWidth
+              onClick={() => {
+                setShowRestoreSheet(false);
+                onNavigateTab('files');
+              }}
+            >
+              {mt(isRtl, '🔍 تصفح وتحديد ملفات معينة في (ملفاتي)', '🔍 Browse & Select in My Files')}
+            </MobileButton>
+          )}
         </div>
       </MobileBottomSheet>
 

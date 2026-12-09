@@ -144,6 +144,9 @@ export default function MobileCloudExplorer({
   const [visibleCount, setVisibleCount] = useState(45);
 
   const [isDownloading, setIsDownloading] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [isBatchDownloading, setIsBatchDownloading] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteTargetMode, setDeleteTargetMode] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -336,6 +339,42 @@ export default function MobileCloudExplorer({
       setIsDownloading(false);
     }
   };
+
+  const handleToggleSelectAllFiltered = useCallback(() => {
+    triggerHaptic(14);
+    const selectable = filteredFiles.filter((f) => f && f.cloudFileId && f.status !== 'local_only');
+    if (selectable.length === 0) return;
+    const allSelected = selectable.every((f) => selectedIds.has(f.id));
+    if (allSelected) {
+      setSelectedIds(new Set());
+      setSelectionMode(false);
+    } else {
+      setSelectionMode(true);
+      setSelectedIds(new Set(selectable.map((f) => f.id)));
+    }
+  }, [filteredFiles, selectedIds]);
+
+  const handleBatchRestoreSelected = useCallback(async () => {
+    if (isBatchDownloading) return;
+    const chosen = files.filter((f) => selectedIds.has(f.id) && f.cloudFileId && f.status !== 'local_only');
+    if (chosen.length === 0) return;
+    triggerHaptic(24);
+    setIsBatchDownloading(true);
+    try {
+      const done = await mobileEngine.downloadAllCloudFiles(null, chosen);
+      if (notify) {
+        notify(mt(isRtl, `✓ تمت استعادة ${done.toLocaleString()} ملف بنجاح`, `✓ Restored ${done.toLocaleString()} file(s)`), 'success');
+      }
+      setSelectedIds(new Set());
+      setSelectionMode(false);
+    } catch (err) {
+      if (!err?.isCancelled && notify) {
+        notify(err?.message || mt(isRtl, 'فشلت استعادة الملفات المحددة', 'Batch restore failed'), 'warn');
+      }
+    } finally {
+      setIsBatchDownloading(false);
+    }
+  }, [files, selectedIds, isBatchDownloading, isRtl, notify]);
 
   const handleShareFile = async (file) => {
     if (!file || isDownloading || isDeleting) return;
@@ -873,6 +912,90 @@ export default function MobileCloudExplorer({
         })}
       </div>
 
+      {/* ── Quick 1-Tap Select-All Category & Batch Restore Strip ─────────── */}
+      {filteredFiles.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+            padding: '6px 10px',
+            borderRadius: 12,
+            background: 'var(--m-bg-surface)',
+            border: '1px solid var(--m-border-subtle)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={handleToggleSelectAllFiltered}
+              style={{
+                padding: '6px 11px',
+                borderRadius: 9,
+                border: '1px solid var(--m-accent-border)',
+                background: selectedIds.size > 0 ? 'var(--m-accent)' : 'var(--m-accent-soft)',
+                color: selectedIds.size > 0 ? '#FFFFFF' : 'var(--m-accent)',
+                fontSize: 11.5,
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              {(() => {
+                const chip = filterChips.find((c) => c.id === activeFilter) || filterChips[0];
+                const allSel = filteredFiles.length > 0 && filteredFiles.every((f) => selectedIds.has(f.id) || !f.cloudFileId || f.status === 'local_only');
+                return allSel && selectedIds.size > 0
+                  ? mt(isRtl, `✕ إلغاء تحديد ${chip.ar}`, `✕ Clear ${chip.en}`)
+                  : mt(isRtl, `☑ تحديد كل ${chip.ar} (${filteredFiles.length})`, `☑ Select All ${chip.en} (${filteredFiles.length})`);
+              })()}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(10);
+                setSelectionMode((prev) => {
+                  if (prev) setSelectedIds(new Set());
+                  return !prev;
+                });
+              }}
+              style={{
+                padding: '6px 10px',
+                borderRadius: 9,
+                border: '1px solid var(--m-border-subtle)',
+                background: selectionMode ? 'var(--m-bg-surface-2)' : 'transparent',
+                color: 'var(--m-text-secondary)',
+                fontSize: 11.5,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              {selectionMode ? mt(isRtl, 'إنهاء التحديد', 'Done') : mt(isRtl, 'تحديد يدوي', 'Multi-Select')}
+            </button>
+          </div>
+
+          {selectedIds.size > 0 && (
+            <button
+              type="button"
+              disabled={isBatchDownloading || !online}
+              onClick={handleBatchRestoreSelected}
+              style={{
+                padding: '7px 12px',
+                borderRadius: 10,
+                border: 'none',
+                background: 'linear-gradient(135deg, #10B981, #06B6D4)',
+                color: '#FFFFFF',
+                fontSize: 11.5,
+                fontWeight: 800,
+                cursor: isBatchDownloading ? 'wait' : 'pointer',
+              }}
+            >
+              {mt(isRtl, `⬇️ استعادة المحدد (${selectedIds.size})`, `⬇️ Restore (${selectedIds.size})`)}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* ── Initial Sync Skeleton / Empty States / Media Grid ───────────── */}
       {isSyncing && files.length === 0 ? (
         <MobileSkeleton variant="grid" count={9} />
@@ -970,7 +1093,16 @@ export default function MobileCloudExplorer({
                   type="button"
                   onClick={() => {
                     triggerHaptic(12);
-                    setSelectedFile(file);
+                    if (selectionMode) {
+                      setSelectedIds((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(file.id)) next.delete(file.id);
+                        else next.add(file.id);
+                        return next;
+                      });
+                    } else {
+                      setSelectedFile(file);
+                    }
                   }}
                   className="m-press"
                   aria-label={file.name}
@@ -982,7 +1114,9 @@ export default function MobileCloudExplorer({
                     padding: 0,
                     borderRadius: 'var(--m-r-chip)',
                     background: 'var(--m-bg-surface-2)',
-                    border: '1px solid var(--m-border-subtle)',
+                    border: selectionMode && selectedIds.has(file.id)
+                      ? '2.5px solid var(--m-accent)'
+                      : '1px solid var(--m-border-subtle)',
                     overflow: 'hidden',
                     cursor: 'pointer',
                     textAlign: 'center',
@@ -990,6 +1124,30 @@ export default function MobileCloudExplorer({
                     containIntrinsicSize: '120px',
                   }}
                 >
+                  {selectionMode && (
+                    <div
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        top: 6,
+                        insetInlineStart: 6,
+                        zIndex: 3,
+                        width: 22,
+                        height: 22,
+                        borderRadius: '50%',
+                        background: selectedIds.has(file.id) ? 'var(--m-accent)' : 'rgba(15, 20, 32, 0.72)',
+                        border: '2px solid #FFFFFF',
+                        color: '#FFFFFF',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: 12,
+                        fontWeight: 800,
+                      }}
+                    >
+                      {selectedIds.has(file.id) ? '✓' : ''}
+                    </div>
+                  )}
                   {showThumb ? (
                     <img
                       src={file.preview}

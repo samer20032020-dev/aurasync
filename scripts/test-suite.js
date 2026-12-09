@@ -2316,6 +2316,27 @@ async function runTests() {
     'MobileApp suppresses passive toasts when muted and mobileEngine drives Android Foreground Service notification'
   );
 
+  console.log('\n--- 50. 1-Tap Category Restore & Folder-Selective Move/Copy ---');
+  const mHome50 = fs.readFileSync(path.join(rootDir, 'src', 'components', 'mobile', 'MobileHome.jsx'), 'utf8');
+  const mExp50 = fs.readFileSync(path.join(rootDir, 'src', 'components', 'mobile', 'MobileCloudExplorer.jsx'), 'utf8');
+  assert(
+    mEng47.includes('groupScannedItemsByFolder'),
+    'mobileEngine exposes groupScannedItemsByFolder() for selective folder backups & moves'
+  );
+  assert(
+    mHome50.includes('transferScope') &&
+      mHome50.includes('selectedFolders') &&
+      mHome50.includes('showRestoreSheet') &&
+      mHome50.includes('executeQuickCategoryRestore') &&
+      mHome50.includes('webkitdirectory'),
+    'MobileHome offers Full Phone vs Pick Folders for Move/Copy plus Quick Category Restore sheet'
+  );
+  assert(
+    mExp50.includes('handleToggleSelectAllFiltered') &&
+      mExp50.includes('handleBatchRestoreSelected'),
+    'MobileCloudExplorer supports 1-tap Select All in active category and batch restore'
+  );
+
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);
   console.log('=====================================================\n');
