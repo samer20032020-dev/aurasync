@@ -1409,6 +1409,60 @@ class MobileEngine {
     return 'doc';
   }
 
+  _fileIdentityKey(rec) {
+    const rel = this._sanitizeRelDir(rec?.relativeDir || '').toLowerCase();
+    const rawName = String(rec?.name || '').trim().toLowerCase();
+    const sz = Number(rec?.sizeMB);
+    const sizeKey = Number.isFinite(sz) && sz > 0 ? Math.round(sz * 10) : 0;
+    return `${rel}||${rawName}||${sizeKey}`;
+  }
+
+  _splitDuplicateCloudRecords(files = []) {
+    const list = Array.isArray(files) ? files : [];
+    const seenCloudIds = new Set();
+    const byContent = new Map();
+    const duplicates = [];
+
+    const scoreRecord = (r) =>
+      (r?.relativeDir ? 10 : 0) +
+      (r?.originalMtimeMs ? 5 : 0) +
+      (r?.downloadUrl ? 3 : 0) +
+      (Number(r?.uploadedAt || 0) / 1e14);
+
+    for (const item of list) {
+      if (!item) continue;
+      if (item.cloudFileId) {
+        const cidKey = `${item.provider || 'cloud'}:${item.cloudFileId}`;
+        if (seenCloudIds.has(cidKey)) {
+          continue;
+        }
+        seenCloudIds.add(cidKey);
+      }
+      const rawName = String(item.name || '').trim();
+      const sz = Number(item.sizeMB || 0);
+      if (!rawName || sz <= 0) {
+        const fallbackKey = `__raw_${item.id || Math.random()}`;
+        byContent.set(fallbackKey, item);
+        continue;
+      }
+      const key = `${item.provider || 'cloud'}||${this._fileIdentityKey(item)}`;
+      const existing = byContent.get(key);
+      if (!existing) {
+        byContent.set(key, item);
+      } else if (scoreRecord(item) > scoreRecord(existing)) {
+        if (existing.cloudFileId) duplicates.push(existing);
+        byContent.set(key, item);
+      } else if (item.cloudFileId) {
+        duplicates.push(item);
+      }
+    }
+    return { unique: Array.from(byContent.values()), duplicates };
+  }
+
+  _dedupeFileRecords(files = []) {
+    return this._splitDuplicateCloudRecords(files).unique;
+  }
+
   async syncRemoteCloudFiles(providerId = null) {
     this.lastSyncError = null;
     const targetProv = providerId || this.settings.selectedCloud || (this.accounts[0] && this.accounts[0].id) || 'google';
@@ -1572,12 +1626,14 @@ class MobileEngine {
       throw err;
     }
 
+    const { unique: dedupedRemote, duplicates: remoteDupes } = this._splitDuplicateCloudRecords(remoteItems);
+    this._lastCloudDuplicates = remoteDupes;
     const otherProvFiles = this.uploadedFiles.filter((f) => {
       if (f.provider && f.provider !== targetProv && f.cloudFileId) return true;
       if (!f.cloudFileId && f.status === 'local_only') return true;
       return false;
     });
-    const merged = [...remoteItems, ...otherProvFiles];
+    const merged = this._dedupeFileRecords([...dedupedRemote, ...otherProvFiles]);
     this.saveUploadedFiles(merged);
     return merged;
   }
@@ -2106,7 +2162,7 @@ class MobileEngine {
     const audioKind = fType === 'audio' ? (item.audioKind || (this.isVoiceRecording(safeName, relDir, item.mimeType) ? 'voice' : 'music')) : undefined;
 
     return {
-      id: `${providerId === 'google' ? 'gd' : providerId === 'onedrive' ? 'od' : 'db'}_${cloudFileId || Date.now()}_${index}`,
+      id: `${providerId === 'google' ? 'gd' : providerId === 'onedrive' ? 'od' : 'db'}_${cloudFileId || Date.now()}`,
       cloudFileId,
       provider: providerId,
       name: meta.name || safeName,
@@ -2614,6 +2670,15 @@ class MobileEngine {
     const failedResults = [];
     let pendingSaves = 0;
     let lastLocalFlush = Date.now();
+    const existingByIdentity = new Map();
+    if (!options.allowDuplicates) {
+      for (const rec of (this.uploadedFiles || [])) {
+        if (rec?.cloudFileId && (!rec.provider || rec.provider === providerId) && Number(rec.sizeMB || 0) > 0) {
+          const ik = this._fileIdentityKey(rec);
+          if (!existingByIdentity.has(ik)) existingByIdentity.set(ik, rec);
+        }
+      }
+    }
 
     const flushUploadedBatch = (force = false) => {
       const now = Date.now();
@@ -2648,6 +2713,20 @@ class MobileEngine {
           let prevChunkSent = 0;
           let streamedBytes = 0;
           let item = await this._runWithTransientRetry(async () => {
+            const candidateSizeMB = f instanceof File || f instanceof Blob
+              ? Number((f.size / 1048576).toFixed(1))
+              : Number(f?.sizeMB || (f?.sizeBytes ? (f.sizeBytes / 1048576).toFixed(1) : 0));
+            if (!options.allowDuplicates && f?.name && candidateSizeMB > 0) {
+              const ik = this._fileIdentityKey({
+                name: f.name,
+                relativeDir: this._extractRelativeDir(f),
+                sizeMB: candidateSizeMB
+              });
+              const existingCloud = existingByIdentity.get(ik);
+              if (existingCloud?.cloudFileId) {
+                return { ...existingCloud, status: 'synced' };
+              }
+            }
             if (f instanceof File || f instanceof Blob) {
               return this._uploadSingleBrowserFile(providerId, token, folderId, f, (sent, total) => {
                 if (sent > prevChunkSent) {
@@ -2971,7 +3050,8 @@ class MobileEngine {
   }
 
   async downloadAllCloudFiles(onProgress = null, subsetFiles = null) {
-    const files = Array.isArray(subsetFiles) && subsetFiles.length > 0 ? subsetFiles : (this.uploadedFiles || []);
+    const rawList = Array.isArray(subsetFiles) && subsetFiles.length > 0 ? subsetFiles : (this.uploadedFiles || []);
+    const files = this._dedupeFileRecords(rawList);
     if (files.length === 0) return 0;
 
     const { ctrl, keyedItems } = this._startTransferControl('restore', files);
@@ -3103,6 +3183,62 @@ class MobileEngine {
       }
     } catch (_) {}
     return { success: false, unsupported: true };
+  }
+
+  async cleanupDuplicatesEverywhere() {
+    let localRes = { success: false, deletedCorrupt: 0, deletedDuplicates: 0, freedMB: 0 };
+    try {
+      if (typeof window !== 'undefined' && window.AuraSyncAndroid?.cleanupRestoredDuplicates) {
+        localRes = JSON.parse(window.AuraSyncAndroid.cleanupRestoredDuplicates() || '{}');
+      }
+    } catch (_) {}
+
+    let cloudDeletedDuplicates = 0;
+    const activeAccount = this.accounts.find((a) => a.id === this.settings.selectedCloud) || this.accounts[0];
+    if (activeAccount && this.isOnline) {
+      const targetProv = activeAccount.id || 'google';
+      try {
+        await this.syncRemoteCloudFiles(targetProv);
+        const dupes = Array.isArray(this._lastCloudDuplicates) ? [...this._lastCloudDuplicates] : [];
+        if (dupes.length > 0) {
+          const token = await this.ensureValidToken(targetProv);
+          if (token) {
+            await this._runParallelQueue(dupes, 6, async (dup) => {
+              try {
+                if (targetProv === 'google' && dup.cloudFileId) {
+                  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(dup.cloudFileId)}`, {
+                    method: 'PATCH',
+                    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ trashed: true })
+                  });
+                  if (res.ok) cloudDeletedDuplicates++;
+                } else if (targetProv === 'onedrive' && dup.cloudFileId) {
+                  const res = await fetch(`https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(dup.cloudFileId)}`, {
+                    method: 'DELETE',
+                    headers: { Authorization: `Bearer ${token}` }
+                  });
+                  if (res.ok || res.status === 204) cloudDeletedDuplicates++;
+                } else if (targetProv === 'dropbox' && dup.cloudFileId) {
+                  const res = await fetch('https://api.dropboxapi.com/2/files/delete_v2', {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ path: dup.cloudFileId })
+                  });
+                  if (res.ok) cloudDeletedDuplicates++;
+                }
+              } catch (_) {}
+            });
+            await this.syncRemoteCloudFiles(targetProv).catch(() => {});
+          }
+        }
+      } catch (_) {}
+    }
+
+    return {
+      ...localRes,
+      cloudDeletedDuplicates,
+      remainingUnique: (this.uploadedFiles || []).length
+    };
   }
 
   groupScannedItemsByFolder(scanResult) {

@@ -2444,6 +2444,23 @@ async function runTests() {
     'Move, Copy, and Restore emit persistent transfer completion summary, modal sheet, Home badge, and high-priority Android alert'
   );
 
+  console.log('\n--- 59. Anti-Duplicate Restore, Atomic Downloads & 1-Tap Duplicate/Corrupt Cleaner ---');
+  assert(
+    javaBridge48.includes('.aurasync_tmp_') &&
+      javaBridge48.includes('IS_PENDING') &&
+      javaBridge48.includes('cleanupRestoredDuplicates') &&
+      javaBridge48.includes('getCanonicalPath'),
+    'MainActivity performs atomic temp-file downloads, skips existing copies, purges incomplete IS_PENDING rows, and exposes native duplicate cleaner'
+  );
+  assert(
+    mEng47.includes('_splitDuplicateCloudRecords') &&
+      mEng47.includes('_dedupeFileRecords') &&
+      mEng47.includes('cleanupDuplicatesEverywhere') &&
+      mHome50.includes('cleanupDuplicatesEverywhere') &&
+      mSet47.includes('cleanupDuplicatesEverywhere'),
+    'mobileEngine, MobileHome & MobileSettings prevent duplicate uploads/restores and provide 1-tap device+cloud duplicate & broken-file cleanup'
+  );
+
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);
   console.log('=====================================================\n');

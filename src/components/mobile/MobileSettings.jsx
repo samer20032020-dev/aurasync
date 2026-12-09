@@ -137,7 +137,7 @@ function SegmentedChoice({ options, value, onSelect, ariaLabel }) {
  * Built with Soft-Luxury Dark/Light tokens, GPU-safe interactions, and honest engine wiring.
  */
 export default function MobileSettings({
-  version = '1.0.88',
+  version = '1.0.89',
   theme = 'dark',
   isDark: isDarkProp,
   language: languageProp,
@@ -1668,6 +1668,31 @@ export default function MobileSettings({
               style={{ fontSize: 12 }}
             >
               {mt(isRtl, '🧹 فرز المستعاد سابقاً (فصل الأغاني عن التسجيلات)', '🧹 Sort Previously Restored (Fix Lark Player & Gallery)')}
+            </MobileButton>
+          )}
+
+          {runtimeInfo.isAndroidNative && (
+            <MobileButton
+              variant="secondary"
+              fullWidth
+              onClick={async () => {
+                triggerHaptic(22);
+                notify(mt(isRtl, 'جاري تنظيف التكرارات والملفات التالفة من الهاتف والسحابة...', 'Cleaning duplicates & broken files...'), 'info');
+                const res = await mobileEngine.cleanupDuplicatesEverywhere?.() || {};
+                const removed = Number(res.deletedDuplicates || 0) + Number(res.deletedCorrupt || 0) + Number(res.cloudDeletedDuplicates || 0);
+                const msg = removed > 0
+                  ? mt(
+                      isRtl,
+                      `✓ تم مسح ${res.deletedDuplicates || 0} مكرر + ${res.deletedCorrupt || 0} تالف من الهاتف و${res.cloudDeletedDuplicates || 0} من السحابة (${res.freedMB || 0} MB)`,
+                      `✓ Cleaned ${res.deletedDuplicates || 0} dupes + ${res.deletedCorrupt || 0} corrupt on device & ${res.cloudDeletedDuplicates || 0} on cloud`
+                    )
+                  : mt(isRtl, 'الهاتف والسحابة نظيفان بدون تكرارات ✓', 'Phone and cloud have no duplicates ✓');
+                setDownloadSummary({ tone: removed > 0 ? 'success' : 'info', text: msg });
+                notify(msg, removed > 0 ? 'success' : 'info');
+              }}
+              style={{ fontSize: 12 }}
+            >
+              {mt(isRtl, '✨ حذف التكرارات والملفات التالفة (الهاتف والسحابة)', '✨ Clean Duplicate & Broken Restored Files')}
             </MobileButton>
           )}
 

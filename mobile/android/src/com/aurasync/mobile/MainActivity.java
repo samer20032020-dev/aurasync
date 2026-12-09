@@ -1423,6 +1423,9 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     HttpsURLConnection conn = null;
+                    File tempOutFile = null;
+                    Uri mediaStorePendingUri = null;
+                    boolean completedCleanly = false;
                     try {
                         URL initialUrl = new URL(downloadUrl);
                         String initialHost = initialUrl.getHost() != null ? initialUrl.getHost().toLowerCase(Locale.US) : "";
@@ -1468,14 +1471,30 @@ public class MainActivity extends Activity {
                             throw new RuntimeException("HTTP " + (conn != null ? conn.getResponseCode() : 0));
                         }
 
+                        long expectedLen = -1L;
+                        try {
+                            String cl = conn.getHeaderField("Content-Length");
+                            if (cl != null && !cl.trim().isEmpty()) {
+                                expectedLen = Long.parseLong(cl.trim());
+                            }
+                        } catch (Exception ignored) {}
+
                         boolean hasAllFiles = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager();
                         boolean isVoiceDir = isVoiceRecordingItem(safeName, cleanRelDir.toLowerCase(Locale.US));
                         OutputStream outStream = null;
                         File directOutFile = null;
 
-                        if (hasAllFiles && !cleanRelDir.isEmpty()) {
+                        if (hasAllFiles) {
                             File extRoot = Environment.getExternalStorageDirectory();
-                            File targetDir = new File(extRoot, cleanRelDir).getCanonicalFile();
+                            String effectiveRel = cleanRelDir;
+                            if (effectiveRel.isEmpty()) {
+                                String classified = classifyScannedFile(safeName, "");
+                                if ("image".equals(classified)) effectiveRel = "Pictures/AuraSync";
+                                else if ("video".equals(classified)) effectiveRel = "Movies/AuraSync";
+                                else if ("audio".equals(classified)) effectiveRel = isVoiceDir ? "Recordings/AuraSync Voice" : "Music/AuraSync Songs";
+                                else effectiveRel = "Download/AuraSync";
+                            }
+                            File targetDir = new File(extRoot, effectiveRel).getCanonicalFile();
                             if (targetDir.getPath().startsWith(extRoot.getCanonicalPath() + File.separator)) {
                                 if (!targetDir.exists()) targetDir.mkdirs();
                                 if (isVoiceDir) {
@@ -1485,12 +1504,27 @@ public class MainActivity extends Activity {
                                     } catch (Exception ignored) {}
                                 }
                                 directOutFile = new File(targetDir, safeName);
-                                outStream = new FileOutputStream(directOutFile);
+                                if (directOutFile.exists() && directOutFile.length() > 0L
+                                        && (expectedLen <= 0L || directOutFile.length() == expectedLen)) {
+                                    vibrate(15);
+                                    emitNativeDownloadEvent(transferId, true, null, safeName);
+                                    return;
+                                }
+                                tempOutFile = new File(targetDir, ".aurasync_tmp_" + Math.abs((transferId + safeName).hashCode()) + ".part");
+                                outStream = new FileOutputStream(tempOutFile);
                             }
                         }
 
                         if (outStream == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            outStream = openScopedMediaStoreOutput(safeName, cleanRelDir, isVoiceDir);
+                            Uri[] pendingUriHolder = new Uri[1];
+                            boolean[] alreadyExistsHolder = new boolean[1];
+                            outStream = openScopedMediaStoreOutput(safeName, cleanRelDir, isVoiceDir, expectedLen, pendingUriHolder, alreadyExistsHolder);
+                            if (alreadyExistsHolder[0]) {
+                                vibrate(15);
+                                emitNativeDownloadEvent(transferId, true, null, safeName);
+                                return;
+                            }
+                            mediaStorePendingUri = pendingUriHolder[0];
                         }
                         if (outStream == null) {
                             File targetDir = !cleanRelDir.isEmpty()
@@ -1498,7 +1532,14 @@ public class MainActivity extends Activity {
                                 : new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "AuraSync");
                             if (!targetDir.exists()) targetDir.mkdirs();
                             directOutFile = new File(targetDir, safeName);
-                            outStream = new FileOutputStream(directOutFile);
+                            if (directOutFile.exists() && directOutFile.length() > 0L
+                                    && (expectedLen <= 0L || directOutFile.length() == expectedLen)) {
+                                vibrate(15);
+                                emitNativeDownloadEvent(transferId, true, null, safeName);
+                                return;
+                            }
+                            tempOutFile = new File(targetDir, ".aurasync_tmp_" + Math.abs((transferId + safeName).hashCode()) + ".part");
+                            outStream = new FileOutputStream(tempOutFile);
                         }
 
                         if (outStream == null) throw new RuntimeException("Unable to open restore destination");
@@ -1524,8 +1565,40 @@ public class MainActivity extends Activity {
                                 emitNativeDownloadProgress(transferId, readBytes, deltaBytes);
                             }
                         } finally {
-                            outStream.close();
+                            try { outStream.close(); } catch (Exception ignored) {}
                         }
+
+                        boolean sizeValid = readBytes > 0L && (expectedLen <= 0L || readBytes == expectedLen);
+                        if (!sizeValid) {
+                            if (tempOutFile != null && tempOutFile.exists()) {
+                                try { tempOutFile.delete(); } catch (Exception ignored) {}
+                            }
+                            if (mediaStorePendingUri != null) {
+                                try { getContentResolver().delete(mediaStorePendingUri, null, null); } catch (Exception ignored) {}
+                            }
+                            throw new RuntimeException("Incomplete download (" + readBytes + "/" + expectedLen + " bytes)");
+                        }
+
+                        if (tempOutFile != null && directOutFile != null) {
+                            if (directOutFile.exists()) {
+                                try { directOutFile.delete(); } catch (Exception ignored) {}
+                            }
+                            if (!tempOutFile.renameTo(directOutFile)) {
+                                if (!moveFileSafely(tempOutFile, directOutFile)) {
+                                    try { tempOutFile.delete(); } catch (Exception ignored) {}
+                                    throw new RuntimeException("Failed committing restored file");
+                                }
+                            }
+                        }
+
+                        if (mediaStorePendingUri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            try {
+                                android.content.ContentValues clr = new android.content.ContentValues();
+                                clr.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                                getContentResolver().update(mediaStorePendingUri, clr, null, null);
+                            } catch (Exception ignored) {}
+                        }
+                        completedCleanly = true;
 
                         if (directOutFile != null && directOutFile.exists()) {
                             if (originalMtimeMs > 0L) {
@@ -1543,13 +1616,21 @@ public class MainActivity extends Activity {
                     } catch (Exception err) {
                         emitNativeDownloadEvent(transferId, false, err.getMessage(), safeName);
                     } finally {
+                        if (!completedCleanly) {
+                            if (tempOutFile != null && tempOutFile.exists()) {
+                                try { tempOutFile.delete(); } catch (Exception ignored) {}
+                            }
+                            if (mediaStorePendingUri != null) {
+                                try { getContentResolver().delete(mediaStorePendingUri, null, null); } catch (Exception ignored) {}
+                            }
+                        }
                         if (conn != null) conn.disconnect();
                     }
                 }
             });
         }
 
-        private OutputStream openScopedMediaStoreOutput(String safeName, String cleanRelDir, boolean isVoiceDir) {
+        private OutputStream openScopedMediaStoreOutput(String safeName, String cleanRelDir, boolean isVoiceDir, long expectedLen, Uri[] pendingUriOut, boolean[] alreadyExistsOut) {
             try {
                 String classified = classifyScannedFile(safeName, "");
                 ContentResolver cr = getContentResolver();
@@ -1599,20 +1680,60 @@ public class MainActivity extends Activity {
                     }
                 }
 
+                // Deduplicate in MediaStore before inserting: purge 0-byte incomplete rows & skip if valid copy exists
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    String normRel = relTarget.endsWith("/") ? relTarget : (relTarget + "/");
+                    String[] proj = new String[] { MediaStore.MediaColumns._ID, MediaStore.MediaColumns.SIZE };
+                    String sel = MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.RELATIVE_PATH + "=?";
+                    try (Cursor c = cr.query(tableUri, proj, sel, new String[] { safeName, normRel }, null)) {
+                        if (c != null) {
+                            while (c.moveToNext()) {
+                                long existId = c.getLong(0);
+                                long existSize = c.getLong(1);
+                                if (existSize <= 0L) {
+                                    try { cr.delete(ContentUris.withAppendedId(tableUri, existId), null, null); } catch (Exception ignored) {}
+                                } else if (expectedLen <= 0L || existSize == expectedLen) {
+                                    if (alreadyExistsOut != null) alreadyExistsOut[0] = true;
+                                    return null;
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
+
                 android.content.ContentValues values = new android.content.ContentValues();
                 values.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
                 values.put(MediaStore.MediaColumns.RELATIVE_PATH, relTarget);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                }
                 Uri savedUri = cr.insert(tableUri, values);
                 if (savedUri != null) {
-                    return cr.openOutputStream(savedUri);
+                    OutputStream os = cr.openOutputStream(savedUri);
+                    if (os != null) {
+                        if (pendingUriOut != null) pendingUriOut[0] = savedUri;
+                        return os;
+                    }
+                    try { cr.delete(savedUri, null, null); } catch (Exception ignored) {}
                 }
             } catch (Exception ignored) {}
             try {
                 android.content.ContentValues fallback = new android.content.ContentValues();
                 fallback.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
                 fallback.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/AuraSync");
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    fallback.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                }
                 Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, fallback);
-                return uri != null ? getContentResolver().openOutputStream(uri) : null;
+                if (uri != null) {
+                    OutputStream os = getContentResolver().openOutputStream(uri);
+                    if (os != null) {
+                        if (pendingUriOut != null) pendingUriOut[0] = uri;
+                        return os;
+                    }
+                    try { getContentResolver().delete(uri, null, null); } catch (Exception ignored) {}
+                }
+                return null;
             } catch (Exception ignored) {
                 return null;
             }
@@ -1642,6 +1763,9 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     HttpsURLConnection conn = null;
+                    File tempOutFile = null;
+                    Uri mediaStorePendingUri = null;
+                    boolean completedCleanly = false;
                     try {
                         String currentUrl = apkUrl;
                         for (int hop = 0; hop < 6; hop++) {
@@ -1736,6 +1860,9 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     HttpsURLConnection conn = null;
+                    File tempOutFile = null;
+                    Uri mediaStorePendingUri = null;
+                    boolean completedCleanly = false;
                     try {
                         Uri srcUri = Uri.parse(contentUriStr);
                         boolean isFileScheme = "file".equalsIgnoreCase(srcUri.getScheme());
@@ -1915,7 +2042,9 @@ public class MainActivity extends Activity {
                 } else if (f.isFile()) {
                     long sizeBytes = f.length();
                     if (sizeBytes <= 0L) continue;
-                    if (!seen.add(abs)) continue;
+                    String dedupeAbs = abs;
+                    try { dedupeAbs = f.getCanonicalPath(); } catch (Exception ignored) {}
+                    if (!seen.add(dedupeAbs)) continue;
                     try {
                         String ext = "";
                         int dot = name.lastIndexOf('.');
@@ -1983,7 +2112,10 @@ public class MainActivity extends Activity {
                     }
                     Uri itemUri = ContentUris.withAppendedId(baseUri, id);
                     String uriStr = itemUri.toString();
-                    String dedupeKey = (filePath != null && !filePath.isEmpty()) ? filePath : uriStr;
+                    String dedupeKey = uriStr;
+                    if (filePath != null && !filePath.isEmpty()) {
+                        try { dedupeKey = new File(filePath).getCanonicalPath(); } catch (Exception ignored) { dedupeKey = filePath; }
+                    }
                     if (!seen.add(dedupeKey)) continue;
 
                     long sizeBytes = sizeCol >= 0 ? Math.max(0L, c.getLong(sizeCol)) : 0L;
@@ -2242,6 +2374,223 @@ public class MainActivity extends Activity {
                 res.put("movedVoice", movedVoice);
                 res.put("movedPhotos", movedPhotos);
                 res.put("movedVideos", movedVideos);
+            } catch (Exception e) {
+                try {
+                    res.put("success", false);
+                    res.put("error", e.getMessage());
+                } catch (Exception ignored) {}
+            }
+            return res.toString();
+        }
+
+        private String stripMediaStoreCopySuffix(String fileName) {
+            if (fileName == null) return "";
+            return fileName.replaceFirst(" \\(\\d+\\)(?=\\.[^.]+$|$)", "");
+        }
+
+        @JavascriptInterface
+        public String cleanupRestoredDuplicates() {
+            JSONObject res = new JSONObject();
+            int deletedCorrupt = 0;
+            int deletedDuplicates = 0;
+            int keptCount = 0;
+            long freedBytes = 0L;
+            try {
+                boolean hasAllFiles = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager();
+                res.put("hasAllFilesAccess", hasAllFiles);
+
+                java.util.List<String> scanPaths = new java.util.ArrayList<>();
+                ContentResolver cr = getContentResolver();
+
+                // 1. Purge 0-byte / broken MediaStore rows & orphan stale entries inside AuraSync folders
+                Uri[] mediaTables = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? new Uri[] {
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                      }
+                    : new Uri[] {
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                      };
+
+                for (Uri tableUri : mediaTables) {
+                    try {
+                        java.util.Map<String, java.util.List<long[]>> msDupGroups = new java.util.LinkedHashMap<>();
+                        java.util.Map<Long, String> idToName = new java.util.HashMap<>();
+                        java.util.Map<Long, String> idToData = new java.util.HashMap<>();
+                        String[] proj = new String[] {
+                            MediaStore.MediaColumns._ID,
+                            MediaStore.MediaColumns.DISPLAY_NAME,
+                            MediaStore.MediaColumns.SIZE,
+                            MediaStore.MediaColumns.DATA,
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? MediaStore.MediaColumns.RELATIVE_PATH : MediaStore.MediaColumns.DATA
+                        };
+                        try (Cursor c = cr.query(tableUri, proj, null, null, null)) {
+                            if (c != null) {
+                                while (c.moveToNext()) {
+                                    long id = c.getLong(0);
+                                    String name = c.getString(1);
+                                    long size = c.getLong(2);
+                                    String dataPath = c.getString(3);
+                                    String relPath = c.getString(4);
+                                    String checkStr = ((relPath != null ? relPath : "") + " " + (dataPath != null ? dataPath : "")).toLowerCase(Locale.US);
+                                    if (!checkStr.contains("aurasync")) continue;
+
+                                    if (size <= 0L || (name != null && name.startsWith(".aurasync_tmp_"))) {
+                                        try {
+                                            if (cr.delete(ContentUris.withAppendedId(tableUri, id), null, null) > 0) {
+                                                deletedCorrupt++;
+                                            }
+                                        } catch (Exception ignored) {}
+                                        if (dataPath != null && !dataPath.isEmpty()) {
+                                            File f = new File(dataPath);
+                                            if (f.exists() && f.isFile() && f.length() <= 0L) {
+                                                f.delete();
+                                            }
+                                            scanPaths.add(dataPath);
+                                        }
+                                        continue;
+                                    }
+
+                                    if (dataPath != null && !dataPath.isEmpty() && hasAllFiles && !(new File(dataPath).exists())) {
+                                        try {
+                                            if (cr.delete(ContentUris.withAppendedId(tableUri, id), null, null) > 0) {
+                                                deletedCorrupt++;
+                                            }
+                                        } catch (Exception ignored) {}
+                                        continue;
+                                    }
+
+                                    String baseStem = stripMediaStoreCopySuffix(name != null ? name : "").toLowerCase(Locale.US);
+                                    String folderKey = (relPath != null ? relPath : (dataPath != null ? new File(dataPath).getParent() : "aurasync")).toLowerCase(Locale.US);
+                                    String gKey = folderKey + "|" + baseStem + "|" + size;
+                                    java.util.List<long[]> bucket = msDupGroups.get(gKey);
+                                    if (bucket == null) {
+                                        bucket = new java.util.ArrayList<>();
+                                        msDupGroups.put(gKey, bucket);
+                                    }
+                                    idToName.put(id, name != null ? name : "");
+                                    if (dataPath != null) idToData.put(id, dataPath);
+                                    bucket.add(new long[] { id, size });
+                                }
+                            }
+                        }
+
+                        for (java.util.List<long[]> bucket : msDupGroups.values()) {
+                            if (bucket.size() <= 1) {
+                                keptCount += bucket.size();
+                                continue;
+                            }
+                            int keepIdx = 0;
+                            for (int idx = 0; idx < bucket.size(); idx++) {
+                                String n = idToName.get(bucket.get(idx)[0]);
+                                if (n != null && !n.matches(".* \\(\\d+\\)(\\.[^.]+)?$")) {
+                                    keepIdx = idx;
+                                    break;
+                                }
+                            }
+                            keptCount++;
+                            for (int idx = 0; idx < bucket.size(); idx++) {
+                                if (idx == keepIdx) continue;
+                                long delId = bucket.get(idx)[0];
+                                long sz = bucket.get(idx)[1];
+                                boolean removed = false;
+                                try {
+                                    removed = cr.delete(ContentUris.withAppendedId(tableUri, delId), null, null) > 0;
+                                } catch (Exception ignored) {}
+                                String dp = idToData.get(delId);
+                                if (dp != null && !dp.isEmpty()) {
+                                    File df = new File(dp);
+                                    if (df.exists() && df.isFile() && df.delete()) {
+                                        removed = true;
+                                    }
+                                    scanPaths.add(dp);
+                                }
+                                if (removed) {
+                                    deletedDuplicates++;
+                                    freedBytes += Math.max(0L, sz);
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
+
+                // 2. Also sweep physical AuraSync folders directly when All-Files Access is enabled
+                if (hasAllFiles) {
+                    File extRoot = Environment.getExternalStorageDirectory();
+                    String[] auraDirs = new String[] {
+                        "Movies/AuraSync",
+                        "Movies/AuraSync Restored",
+                        "Pictures/AuraSync",
+                        "Pictures/AuraSync Restored",
+                        "Download/AuraSync",
+                        "Music/AuraSync Songs",
+                        "Recordings/AuraSync Voice"
+                    };
+                    for (String rel : auraDirs) {
+                        File dir = new File(extRoot, rel);
+                        if (!dir.exists() || !dir.isDirectory()) continue;
+                        File[] files = dir.listFiles();
+                        if (files == null) continue;
+                        java.util.Map<String, java.util.List<File>> groups = new java.util.LinkedHashMap<>();
+                        for (File f : files) {
+                            if (!f.isFile()) continue;
+                            String n = f.getName();
+                            if (n.equals(".nomedia")) continue;
+                            long len = f.length();
+                            if (len <= 0L || n.startsWith(".aurasync_tmp_")) {
+                                if (f.delete()) {
+                                    deletedCorrupt++;
+                                    scanPaths.add(f.getAbsolutePath());
+                                }
+                                continue;
+                            }
+                            String key = stripMediaStoreCopySuffix(n).toLowerCase(Locale.US) + "|" + len;
+                            java.util.List<File> list = groups.get(key);
+                            if (list == null) {
+                                list = new java.util.ArrayList<>();
+                                groups.put(key, list);
+                            }
+                            list.add(f);
+                        }
+                        for (java.util.List<File> list : groups.values()) {
+                            if (list.size() <= 1) continue;
+                            int keepIdx = 0;
+                            for (int i = 0; i < list.size(); i++) {
+                                if (!list.get(i).getName().matches(".* \\(\\d+\\)(\\.[^.]+)?$")) {
+                                    keepIdx = i;
+                                    break;
+                                }
+                            }
+                            for (int i = 0; i < list.size(); i++) {
+                                if (i == keepIdx) continue;
+                                File dup = list.get(i);
+                                long sz = dup.length();
+                                String abs = dup.getAbsolutePath();
+                                if (dup.delete()) {
+                                    deletedDuplicates++;
+                                    freedBytes += sz;
+                                    scanPaths.add(abs);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!scanPaths.isEmpty()) {
+                    try {
+                        MediaScannerConnection.scanFile(MainActivity.this, scanPaths.toArray(new String[0]), null, null);
+                    } catch (Exception ignored) {}
+                }
+
+                res.put("success", true);
+                res.put("deletedCorrupt", deletedCorrupt);
+                res.put("deletedDuplicates", deletedDuplicates);
+                res.put("keptCount", keptCount);
+                res.put("freedMB", Math.round(((double) freedBytes / 1048576.0) * 10.0) / 10.0);
             } catch (Exception e) {
                 try {
                     res.put("success", false);

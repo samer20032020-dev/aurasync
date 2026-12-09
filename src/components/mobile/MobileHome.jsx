@@ -19,7 +19,7 @@ const CLOUD_OPTIONS = [
 ];
 
 export default function MobileHome({
-  version = '1.0.88',
+  version = '1.0.89',
   theme = 'dark',
   isDark: isDarkProp,
   liteMode: liteModeProp,
@@ -1661,6 +1661,37 @@ export default function MobileHome({
               }}
             >
               {mt(isRtl, '🧹 فرز وترتيب المستعاد سابقاً (فصل الأغاني عن التسجيلات)', '🧹 Sort Previous Restore (Fix Lark Player)')}
+            </MobileButton>
+          )}
+
+          {runtimeInfo.isAndroidNative && (
+            <MobileButton
+              variant="secondary"
+              fullWidth
+              onClick={async () => {
+                triggerHaptic(24);
+                if (notifyToast) {
+                  notifyToast(mt(isRtl, 'جاري فحص وتنظيف التكرارات والملفات التالفة...', 'Cleaning duplicate & broken files...'), 'info', { force: true });
+                }
+                const res = await mobileEngine.cleanupDuplicatesEverywhere?.();
+                const totalRemoved = Number(res?.deletedDuplicates || 0) + Number(res?.deletedCorrupt || 0) + Number(res?.cloudDeletedDuplicates || 0);
+                setShowRestoreSheet(false);
+                if (notifyToast) {
+                  notifyToast(
+                    totalRemoved > 0
+                      ? mt(
+                          isRtl,
+                          `✓ تم تنظيف ${res.deletedDuplicates || 0} نسخة مكررة + ${res.deletedCorrupt || 0} ملف تالف بالهاتف و${res.cloudDeletedDuplicates || 0} بالسحابة (${res.freedMB || 0} MB محررة)`,
+                          `✓ Removed ${res.deletedDuplicates || 0} duplicates + ${res.deletedCorrupt || 0} broken on phone & ${res.cloudDeletedDuplicates || 0} on cloud`
+                        )
+                      : mt(isRtl, 'لا توجد نسخ مكررة أو ملفات تالفة حالياً ✓', 'No duplicates or broken files found ✓'),
+                    totalRemoved > 0 ? 'success' : 'info',
+                    { force: true }
+                  );
+                }
+              }}
+            >
+              {mt(isRtl, '✨ حذف التكرارات والفيديوهات التالفة (هاتف + سحابة)', '✨ Remove Duplicate & Broken Restored Files')}
             </MobileButton>
           )}
         </div>
