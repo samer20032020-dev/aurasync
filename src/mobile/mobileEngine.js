@@ -222,6 +222,12 @@ class MobileEngine {
         });
       };
 
+      window.onAuraSyncNativeUploadProgress = (prog) => {
+        if (!prog || !this._activeTransfer) return;
+        const delta = Number(prog.deltaBytes || 0);
+        if (delta > 0) this._recordTransferBytes(this._activeTransfer, delta);
+      };
+
       window.onAuraSyncNativeUploadResult = (result) => {
         if (!result || !result.transferId) return;
         const waiter = this.nativeUploadWaiters.get(result.transferId);
@@ -292,6 +298,7 @@ class MobileEngine {
       backupAudio:              true,
       wifiOnly:                 false,
       chargingOnly:             false,
+      notificationsEnabled:     true,
       updateNotifications:      true,
       selectedCloud:            'google',
       permissions: {
@@ -299,7 +306,7 @@ class MobileEngine {
         videos:        false,
         audio:         false,
         allFiles:      false,
-        notifications: false
+        notifications: true
       }
     };
     try {
@@ -310,9 +317,14 @@ class MobileEngine {
         if (JSON.parse(saved)?.securityPin) {
           localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify({ ...defaults, ...parsed }));
         }
+        const resolvedNotif = typeof parsed.notificationsEnabled === 'boolean'
+          ? parsed.notificationsEnabled
+          : parsed.updateNotifications !== false;
         return {
           ...defaults,
           ...parsed,
+          notificationsEnabled: resolvedNotif,
+          updateNotifications: resolvedNotif,
           permissions: { ...defaults.permissions, ...(parsed.permissions || {}) }
         };
       }
@@ -1541,7 +1553,72 @@ class MobileEngine {
     };
   }
 
-  async _uploadSingleBrowserFile(providerId, token, folderId, fileObj, onChunkProgress = null, signal = null) {
+  async _xhrUpload(url, { method = 'POST', headers = {}, body, signal = null, onDeltaBytes = null } = {}) {
+    if (typeof XMLHttpRequest !== 'function') {
+      const res = await fetch(url, { method, headers, body, signal: signal || undefined });
+      const text = await res.text().catch(() => '');
+      return { ok: res.ok, status: res.status, text };
+    }
+
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        const abortErr = new Error('The operation was aborted');
+        abortErr.name = 'AbortError';
+        reject(abortErr);
+        return;
+      }
+
+      const xhr = new XMLHttpRequest();
+      let lastLoaded = 0;
+
+      const onAbort = () => {
+        try { xhr.abort(); } catch (_) {}
+      };
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+      const cleanup = () => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+      };
+
+      if (xhr.upload && typeof onDeltaBytes === 'function') {
+        xhr.upload.onprogress = (ev) => {
+          const loaded = Number(ev?.loaded || 0);
+          if (loaded > lastLoaded) {
+            const delta = loaded - lastLoaded;
+            lastLoaded = loaded;
+            onDeltaBytes(delta);
+          }
+        };
+      }
+
+      xhr.open(method, url, true);
+      for (const [k, v] of Object.entries(headers || {})) {
+        if (v != null) xhr.setRequestHeader(k, String(v));
+      }
+
+      xhr.onload = () => {
+        cleanup();
+        resolve({
+          ok: xhr.status >= 200 && xhr.status < 300,
+          status: xhr.status,
+          text: xhr.responseText || ''
+        });
+      };
+      xhr.onerror = () => {
+        cleanup();
+        reject(new Error('Network error during upload'));
+      };
+      xhr.onabort = () => {
+        cleanup();
+        const abortErr = new Error('The operation was aborted');
+        abortErr.name = 'AbortError';
+        reject(abortErr);
+      };
+      xhr.send(body);
+    });
+  }
+
+  async _uploadSingleBrowserFile(providerId, token, folderId, fileObj, onChunkProgress = null, signal = null, onByteDelta = null) {
     const name = fileObj.name || `upload_${Date.now()}`;
     const mimeType = fileObj.type || 'application/octet-stream';
     const size = Number(fileObj.size || 0);
@@ -1554,17 +1631,17 @@ class MobileEngine {
       const form = new FormData();
       form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
       form.append('file', fileObj);
-      const res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size,mimeType,thumbnailLink', {
+      const res = await this._xhrUpload('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size,mimeType,thumbnailLink', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
         body: form,
-        signal: signal || undefined
+        signal,
+        onDeltaBytes: onByteDelta
       });
       if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        throw new Error(`Google Drive upload failed (${res.status}): ${text.slice(0, 120)}`);
+        throw new Error(`Google Drive upload failed (${res.status}): ${(res.text || '').slice(0, 120)}`);
       }
-      const uploaded = await res.json();
+      const uploaded = res.text ? JSON.parse(res.text) : {};
       return {
         id: `gd_${uploaded.id}`,
         cloudFileId: uploaded.id,
@@ -1585,16 +1662,17 @@ class MobileEngine {
         return this._uploadOneDriveChunked(token, folderId, fileObj, onChunkProgress);
       }
       const endpoint = `https://graph.microsoft.com/v1.0/me/drive/items/${folderId}:/${encodeURIComponent(name)}:/content`;
-      const res = await fetch(endpoint, {
+      const res = await this._xhrUpload(endpoint, {
         method: 'PUT',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': mimeType },
-        body: fileObj
+        body: fileObj,
+        signal,
+        onDeltaBytes: onByteDelta
       });
       if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        throw new Error(`OneDrive upload failed (${res.status}): ${text.slice(0, 120)}`);
+        throw new Error(`OneDrive upload failed (${res.status}): ${(res.text || '').slice(0, 120)}`);
       }
-      const uploaded = await res.json();
+      const uploaded = res.text ? JSON.parse(res.text) : {};
       return {
         id: `od_${uploaded.id}`,
         cloudFileId: uploaded.id,
@@ -1615,20 +1693,21 @@ class MobileEngine {
         return this._uploadDropboxChunked(token, folderId, fileObj, onChunkProgress);
       }
       const pathStr = `${folderId}/${name}`;
-      const res = await fetch('https://content.dropboxapi.com/2/files/upload', {
+      const res = await this._xhrUpload('https://content.dropboxapi.com/2/files/upload', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/octet-stream',
           'Dropbox-API-Arg': encodeDropboxArg({ path: pathStr, mode: 'overwrite', autorename: false, mute: true })
         },
-        body: fileObj
+        body: fileObj,
+        signal,
+        onDeltaBytes: onByteDelta
       });
       if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        throw new Error(`Dropbox upload failed (${res.status}): ${text.slice(0, 120)}`);
+        throw new Error(`Dropbox upload failed (${res.status}): ${(res.text || '').slice(0, 120)}`);
       }
-      const uploaded = await res.json();
+      const uploaded = res.text ? JSON.parse(res.text) : {};
       return {
         id: `db_${uploaded.id || uploaded.path_lower}`,
         cloudFileId: uploaded.path_display || uploaded.path_lower || pathStr,
@@ -1801,11 +1880,50 @@ class MobileEngine {
     this.notifyListeners('pending_job_changed', null);
   }
 
+  formatSpeed(bps) {
+    const val = Number(bps || 0);
+    if (!Number.isFinite(val) || val <= 0) return '';
+    if (val >= 1048576) return `${(val / 1048576).toFixed(1)} MB/s`;
+    if (val >= 1024) return `${Math.round(val / 1024)} KB/s`;
+    return `${Math.round(val)} B/s`;
+  }
+
+  _getTransferSpeedBps(ctrl) {
+    if (!ctrl || ctrl.paused || ctrl.cancelled || !Array.isArray(ctrl.speedSamples) || ctrl.speedSamples.length === 0) {
+      return 0;
+    }
+    const now = Date.now();
+    const cutoff = now - 2500;
+    ctrl.speedSamples = ctrl.speedSamples.filter((s) => s.t >= cutoff);
+    if (ctrl.speedSamples.length === 0) return 0;
+    let totalBytes = 0;
+    for (const s of ctrl.speedSamples) totalBytes += s.b;
+    const elapsedSec = Math.max(0.5, (now - Math.min(ctrl.speedSamples[0].t, now - 500)) / 1000);
+    return Math.round(totalBytes / elapsedSec);
+  }
+
+  _recordTransferBytes(ctrl, deltaBytes) {
+    if (!ctrl || ctrl.cancelled || this._activeTransfer !== ctrl) return;
+    const delta = Number(deltaBytes || 0);
+    if (!Number.isFinite(delta) || delta <= 0) return;
+    const now = Date.now();
+    ctrl.speedSamples.push({ t: now, b: delta });
+    if (ctrl.speedSamples.length > 200) {
+      const cutoff = now - 2500;
+      ctrl.speedSamples = ctrl.speedSamples.filter((s) => s.t >= cutoff);
+    }
+    if (now - (this._lastSpeedEmitAt || 0) >= 350) {
+      this._lastSpeedEmitAt = now;
+      this.notifyListeners('transfer_progress', this.getTransferState());
+    }
+  }
+
   getTransferState() {
     const c = this._activeTransfer;
     if (!c) {
-      return { active: false, mode: null, paused: false, cancelled: false, done: 0, total: 0, percent: 0, currentName: '', freedMB: 0 };
+      return { active: false, mode: null, paused: false, cancelled: false, done: 0, total: 0, percent: 0, currentName: '', freedMB: 0, speedBps: 0, speedText: '' };
     }
+    const speedBps = this._getTransferSpeedBps(c);
     return {
       active: true,
       mode: c.mode,
@@ -1815,7 +1933,9 @@ class MobileEngine {
       total: c.total,
       percent: c.percent,
       currentName: c.currentName || '',
-      freedMB: Number((c.freedBytes / 1048576).toFixed(1))
+      freedMB: Number((c.freedBytes / 1048576).toFixed(1)),
+      speedBps,
+      speedText: this.formatSpeed(speedBps)
     };
   }
 
@@ -1840,11 +1960,13 @@ class MobileEngine {
       percent: list.length > 0 ? 1 : 100,
       currentName: list[0]?.name || '',
       freedBytes: 0,
+      speedSamples: [],
       startedAt: Date.now(),
       remainingMap
     };
     this._activeTransfer = ctrl;
     this._lastCheckpointAt = 0;
+    this._lastSpeedEmitAt = 0;
     this._savePendingJobFromControl(ctrl);
     this.notifyListeners('transfer_progress', this.getTransferState());
     return { ctrl, keyedItems };
@@ -1933,7 +2055,7 @@ class MobileEngine {
 
   async _runWithTransientRetry(fn, ctrl) {
     let lastErr;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       await this._waitIfPaused(ctrl);
       try {
         return await fn();
@@ -1944,15 +2066,15 @@ class MobileEngine {
         }
         const msg = String(err?.message || '');
         const isTransient = /\b(429|500|502|503|504)\b|network|fetch|timed out|reset/i.test(msg);
-        if (!isTransient || attempt === 1) throw err;
-        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+        if (!isTransient || attempt === 2) throw err;
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
       }
     }
     throw lastErr;
   }
 
   async _runParallelQueue(keyedItems, concurrency, workerFn, ctrl) {
-    const limit = Math.max(1, Math.min(8, Number(concurrency) || 6));
+    const limit = Math.max(1, Math.min(12, Number(concurrency) || 10));
     let nextIdx = 0;
     const workers = Array.from({ length: Math.min(limit, keyedItems.length) }, async () => {
       while (nextIdx < keyedItems.length) {
@@ -2001,7 +2123,7 @@ class MobileEngine {
       : { ctrl: options._ctrl, keyedItems: fileArray.map((item, idx) => ({ item, key: options._keys?.[idx] || `k_${idx}` })) };
     const { ctrl, keyedItems } = started;
 
-    const concurrency = Number(options.concurrency) || (this.settings?.liteMode ? 4 : 6);
+    const concurrency = Number(options.concurrency) || (this.settings?.liteMode ? 5 : 10);
     const uploadedResults = [];
     const failedResults = [];
     let pendingSaves = 0;
@@ -2037,20 +2159,34 @@ class MobileEngine {
 
         try {
           const signal = ctrl.abortController?.signal || null;
+          let prevChunkSent = 0;
+          let streamedBytes = 0;
           let item = await this._runWithTransientRetry(async () => {
             if (f instanceof File || f instanceof Blob) {
               return this._uploadSingleBrowserFile(providerId, token, folderId, f, (sent, total) => {
+                if (sent > prevChunkSent) {
+                  const delta = sent - prevChunkSent;
+                  prevChunkSent = sent;
+                  streamedBytes += delta;
+                  this._recordTransferBytes(ctrl, delta);
+                }
                 if (total > 0 && ctrl.total === 1) {
                   emitProg(Math.min(99, Math.round((sent / total) * 100)));
                 }
-              }, signal);
+              }, signal, (delta) => {
+                streamedBytes += delta;
+                this._recordTransferBytes(ctrl, delta);
+              });
             }
             if (f && f.text && typeof f.text === 'string') {
               const noteName = f.name || `shared_note_${Date.now()}.txt`;
               const noteFile = typeof File === 'function'
                 ? new File([f.text], noteName, { type: 'text/plain;charset=utf-8' })
                 : Object.assign(new Blob([f.text], { type: 'text/plain;charset=utf-8' }), { name: noteName });
-              return this._uploadSingleBrowserFile(providerId, token, folderId, noteFile, null, signal);
+              return this._uploadSingleBrowserFile(providerId, token, folderId, noteFile, null, signal, (delta) => {
+                streamedBytes += delta;
+                this._recordTransferBytes(ctrl, delta);
+              });
             }
             if (f && f.uri && typeof window !== 'undefined' && window.AuraSyncAndroid?.uploadContentUri) {
               return this._uploadNativeContentUri(providerId, token, folderId, f, i, signal);
@@ -2059,6 +2195,10 @@ class MobileEngine {
           }, ctrl);
 
           if (item) {
+            if (streamedBytes === 0 && !this.isNative) {
+              const approxBytes = f instanceof File || f instanceof Blob ? f.size : Math.round((Number(item.sizeMB) || 0.1) * 1048576);
+              if (approxBytes > 0) this._recordTransferBytes(ctrl, approxBytes);
+            }
             uploadedResults.push(item);
             ctrl.done += 1;
             if (ownsCtrl) ctrl.remainingMap.delete(key);
@@ -2112,7 +2252,7 @@ class MobileEngine {
       });
     }
 
-    if (uploadedResults.length > 0 && this.settings.permissions?.notifications !== false) {
+    if (uploadedResults.length > 0 && this.isNotificationsEnabled()) {
       this.notifyTransferComplete(
         'AuraSync',
         `${uploadedResults.length} file(s) backed up to ${MOBILE_FOLDER_NAME}`
@@ -2314,6 +2454,7 @@ class MobileEngine {
         this._emitTransferProgress(ctrl, false);
         try {
           await this._runWithTransientRetry(() => this.downloadCloudFile(file), ctrl);
+          this._recordTransferBytes(ctrl, Math.round(Math.max(0.1, Number(file?.sizeMB) || 0.25) * 1048576));
           succeeded++;
           ctrl.done++;
           ctrl.remainingMap.delete(key);
@@ -2786,7 +2927,7 @@ class MobileEngine {
         : 'Tap to download and install the latest update';
 
       let sent = false;
-      if (this.settings?.updateNotifications !== false && this.settings?.permissions?.notifications !== false) {
+      if (this.isNotificationsEnabled()) {
         if (typeof window !== 'undefined' && window.AuraSyncAndroid?.showUpdateNotification) {
           window.AuraSyncAndroid.showUpdateNotification(title, body);
           sent = true;
@@ -2994,19 +3135,30 @@ class MobileEngine {
 
   // ─── Notifications & Permissions ─────────────────────────────────────────────
 
+  isNotificationsEnabled() {
+    if (typeof this.settings?.notificationsEnabled === 'boolean') {
+      return this.settings.notificationsEnabled;
+    }
+    return this.settings?.updateNotifications !== false && this.settings?.permissions?.notifications !== false;
+  }
+
   setNotificationsEnabled(enabled) {
     const next = Boolean(enabled);
     const updatedPerms = {
       ...(this.settings.permissions || {}),
       notifications: next
     };
-    this.saveSettings({ permissions: updatedPerms });
+    this.saveSettings({
+      notificationsEnabled: next,
+      updateNotifications: next,
+      permissions: updatedPerms
+    });
     return updatedPerms;
   }
 
   async notifyTransferComplete(title = 'AuraSync', body = '') {
     try {
-      if (this.settings.permissions?.notifications === false) return false;
+      if (!this.isNotificationsEnabled()) return false;
       if (typeof window !== 'undefined' && window.AuraSyncAndroid?.showLocalNotification) {
         window.AuraSyncAndroid.showLocalNotification(String(title || 'AuraSync'), String(body || ''));
         return true;
@@ -3111,7 +3263,11 @@ class MobileEngine {
     try {
       localStorage.setItem(STORAGE_KEY_PERMS_OK, granted ? 'true' : 'false');
     } catch (_) {}
-    this.saveSettings({ permsGranted: granted, permissions: updatedPerms });
+    const effectivePerms = {
+      ...updatedPerms,
+      notifications: this.settings?.notificationsEnabled === false ? false : Boolean(updatedPerms.notifications)
+    };
+    this.saveSettings({ permsGranted: granted, permissions: effectivePerms });
     return updatedPerms;
   }
 

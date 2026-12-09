@@ -1510,13 +1510,27 @@ public class MainActivity extends Activity {
                         }
 
                         byte[] buf = new byte[32768];
+                        long sentBytes = 0;
+                        long deltaBytes = 0;
+                        long lastProgressAt = System.currentTimeMillis();
                         try (InputStream in = cr.openInputStream(srcUri); OutputStream out = conn.getOutputStream()) {
                             if (in == null) throw new RuntimeException("Cannot read shared file URI");
                             int n;
                             while ((n = in.read(buf)) > 0) {
                                 out.write(buf, 0, n);
+                                sentBytes += n;
+                                deltaBytes += n;
+                                long nowMs = System.currentTimeMillis();
+                                if (nowMs - lastProgressAt >= 250 && deltaBytes > 0) {
+                                    emitNativeUploadProgress(transferId, sentBytes, deltaBytes);
+                                    deltaBytes = 0;
+                                    lastProgressAt = nowMs;
+                                }
                             }
                             out.flush();
+                            if (deltaBytes > 0) {
+                                emitNativeUploadProgress(transferId, sentBytes, deltaBytes);
+                            }
                         }
 
                         int status = conn.getResponseCode();
@@ -1883,6 +1897,24 @@ public class MainActivity extends Activity {
             obj.put("mbTotal", String.format(Locale.US, "%.1f", mbTotal));
             if (errMsg != null) obj.put("error", errMsg);
             final String js = "if (window.onAuraSyncUpdateProgress) { window.onAuraSyncUpdateProgress(" + obj.toString() + "); }";
+            if (webView != null) {
+                webView.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        webView.evaluateJavascript(js, null);
+                    }
+                });
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void emitNativeUploadProgress(final String transferId, final long sentBytes, final long deltaBytes) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("transferId", transferId);
+            obj.put("sentBytes", sentBytes);
+            obj.put("deltaBytes", deltaBytes);
+            final String js = "if (window.onAuraSyncNativeUploadProgress) { window.onAuraSyncNativeUploadProgress(" + obj.toString() + "); }";
             if (webView != null) {
                 webView.post(new Runnable() {
                     @Override

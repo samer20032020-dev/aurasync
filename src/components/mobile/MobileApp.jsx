@@ -70,7 +70,7 @@ function getExpectedPinLength() {
 }
 
 export default function MobileApp({
-  version = '1.0.76',
+  version = '1.0.77',
   onSwitchToDesktop,
 }) {
   const { language, setLanguage } = useTranslation();
@@ -247,7 +247,7 @@ export default function MobileApp({
         setAvailableUpdate(info);
         if (manual || openIfAvailable) {
           setShowUpdateSheet(true);
-        } else {
+        } else if (mobileEngine.isNotificationsEnabled?.() !== false) {
           showToast(
             mt(isRtl, `تحديث جديد متاح v${info.latestVersion}`, `Update available v${info.latestVersion}`),
             'success'
@@ -1147,6 +1147,23 @@ export default function MobileApp({
                 <span className="m-tabular" dir="ltr" style={{ fontSize: 11, fontWeight: 700, color: 'var(--m-accent)' }}>
                   ({transferState.done}/{transferState.total} • {transferState.percent}%)
                 </span>
+                {!transferState.paused && transferState.speedText && (
+                  <span
+                    className="m-tabular"
+                    dir="ltr"
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 800,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      background: 'var(--m-success-soft)',
+                      color: 'var(--m-success)',
+                      border: '1px solid var(--m-success-border)',
+                    }}
+                  >
+                    ⚡ {transferState.speedText}
+                  </span>
+                )}
               </div>
               {transferState.currentName && (
                 <div

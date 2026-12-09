@@ -2267,8 +2267,28 @@ async function runTests() {
   assert(
     mSet47.includes('handleToggleNotifications') &&
       mSet47.includes('Notifications & Alerts') &&
-      mSet47.includes('settings.permissions?.notifications !== false'),
+      mSet47.includes('notificationsEnabled'),
     'MobileSettings features redesigned layout with dedicated Quiet Notifications toggle'
+  );
+
+  console.log('\n--- 48. 10x Parallel Uploads, Live Speed Meter & Persistent Quiet Notifications ---');
+  assert(
+    mEng47.includes('this.settings?.liteMode ? 5 : 10') &&
+      mEng47.includes('Math.min(12, Number(concurrency) || 10)') &&
+      mEng47.includes('onAuraSyncNativeUploadProgress') &&
+      mEng47.includes('speedText') &&
+      mEng47.includes('isNotificationsEnabled'),
+    'mobileEngine supports 10 simultaneous uploads, live speed calculation, native byte progress & persistent notifications preference'
+  );
+  const javaBridge48 = fs.readFileSync(path.join(rootDir, 'mobile', 'android', 'src', 'com', 'aurasync', 'mobile', 'MainActivity.java'), 'utf8');
+  assert(
+    javaBridge48.includes('emitNativeUploadProgress') &&
+      javaBridge48.includes('onAuraSyncNativeUploadProgress'),
+    'MainActivity emits throttled live byte progress events during uploadContentUri'
+  );
+  assert(
+    mApp47.includes('transferState.speedText'),
+    'MobileApp renders live transfer speed badge in the global floating bar'
   );
 
   console.log('\n=====================================================');

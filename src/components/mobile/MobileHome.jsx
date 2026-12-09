@@ -19,7 +19,7 @@ const CLOUD_OPTIONS = [
 ];
 
 export default function MobileHome({
-  version = '1.0.76',
+  version = '1.0.77',
   theme = 'dark',
   isDark: isDarkProp,
   liteMode: liteModeProp,

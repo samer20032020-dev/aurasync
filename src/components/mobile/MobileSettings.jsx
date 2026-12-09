@@ -137,7 +137,7 @@ function SegmentedChoice({ options, value, onSelect, ariaLabel }) {
  * Built with Soft-Luxury Dark/Light tokens, GPU-safe interactions, and honest engine wiring.
  */
 export default function MobileSettings({
-  version = '1.0.76',
+  version = '1.0.77',
   theme = 'dark',
   isDark: isDarkProp,
   language: languageProp,
@@ -551,24 +551,34 @@ export default function MobileSettings({
     }
   };
 
+  const notificationsEnabled = typeof settings.notificationsEnabled === 'boolean'
+    ? settings.notificationsEnabled
+    : settings.updateNotifications !== false;
+
   const handleToggleNotifications = async () => {
     triggerHaptic(15);
-    const currentlyOn = settings.permissions?.notifications !== false;
-    const next = !currentlyOn;
+    const next = !notificationsEnabled;
     const updatedPerms = mobileEngine.setNotificationsEnabled?.(next) || {
       ...(settings.permissions || {}),
       notifications: next,
     };
-    if (next && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
-      try { await Notification.requestPermission(); } catch (_) {}
+    if (next) {
+      if (runtimeInfo.isAndroidNative && !permStatus.notifications) {
+        try { window.AuraSyncAndroid?.requestStoragePermissions?.(); } catch (_) {}
+      } else if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+        try { await Notification.requestPermission(); } catch (_) {}
+      }
     }
-    setPermStatus(updatedPerms);
-    setSettings((prev) => ({ ...prev, permissions: updatedPerms, updateNotifications: next }));
-    mobileEngine.saveSettings({ permissions: updatedPerms, updateNotifications: next });
+    setSettings((prev) => ({
+      ...prev,
+      notificationsEnabled: next,
+      updateNotifications: next,
+      permissions: updatedPerms
+    }));
     notify(
       next
         ? mt(isRtl, '✓ تم تفعيل إشعارات النقل والتحديثات', '✓ Transfer & update notifications enabled')
-        : mt(isRtl, '🔕 الوضع الصامت نشط — لن تظهر إشعارات مزعجة', '🔕 Quiet mode enabled — notifications muted'),
+        : mt(isRtl, '🔕 الوضع الصامت نشط — تم كتم جميع الإشعارات', '🔕 Quiet mode enabled — notifications muted'),
       'info'
     );
   };
@@ -1138,21 +1148,21 @@ export default function MobileSettings({
                 <path d="M13.73 21a2 2 0 0 1-3.46 0" />
               </svg>
             }
-            iconBg={settings.permissions?.notifications !== false ? 'var(--m-accent-soft)' : 'var(--m-bg-surface-2)'}
-            iconColor={settings.permissions?.notifications !== false ? 'var(--m-accent)' : 'var(--m-text-muted)'}
+            iconBg={notificationsEnabled ? 'var(--m-accent-soft)' : 'var(--m-bg-surface-2)'}
+            iconColor={notificationsEnabled ? 'var(--m-accent)' : 'var(--m-text-muted)'}
             title={mt(isRtl, 'الإشعارات والتنبيهات', 'Notifications & Alerts')}
             subtitle={mt(
               isRtl,
-              settings.permissions?.notifications !== false
+              notificationsEnabled
                 ? 'مفعّلة — تصلك عند اكتمال النقل أو التحديث'
-                : 'صامت — تم كتم الإشعارات المنبثقة تماماً',
-              settings.permissions?.notifications !== false
+                : 'صامت — تم كتم الإشعارات تماماً',
+              notificationsEnabled
                 ? 'On — alerts for transfers & updates'
                 : 'Muted — quiet mode active'
             )}
           >
             <MobileToggle
-              value={settings.permissions?.notifications !== false}
+              value={notificationsEnabled}
               onChange={handleToggleNotifications}
               label={mt(isRtl, 'تفعيل أو كتم الإشعارات', 'Toggle Notifications')}
             />
