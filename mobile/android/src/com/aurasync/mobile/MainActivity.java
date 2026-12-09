@@ -1386,12 +1386,22 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean hasAllFilesAccess() {
+            return Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager();
+        }
+
+        @JavascriptInterface
         public void downloadCloudFileReal(final String transferId, final String fileName, final String downloadUrl, final String method, final String headersJson) {
-            downloadCloudFileToDir(transferId, fileName, downloadUrl, method, headersJson, "");
+            downloadCloudFileExact(transferId, fileName, downloadUrl, method, headersJson, "", 0L);
         }
 
         @JavascriptInterface
         public void downloadCloudFileToDir(final String transferId, final String fileName, final String downloadUrl, final String method, final String headersJson, final String relativeDir) {
+            downloadCloudFileExact(transferId, fileName, downloadUrl, method, headersJson, relativeDir, 0L);
+        }
+
+        @JavascriptInterface
+        public void downloadCloudFileExact(final String transferId, final String fileName, final String downloadUrl, final String method, final String headersJson, final String relativeDir, final long originalMtimeMs) {
             final String safeName = (fileName != null && !fileName.isEmpty() ? fileName : "aurasync-file")
                     .replaceAll("[\\\\/:*?\"<>|]", "_");
             final String cleanRelDir = sanitizeRelativeDir(relativeDir);
@@ -1507,10 +1517,15 @@ public class MainActivity extends Activity {
                             outStream.close();
                         }
 
-                        if (directOutFile != null && directOutFile.exists() && !isVoiceDir) {
-                            try {
-                                MediaScannerConnection.scanFile(MainActivity.this, new String[] { directOutFile.getAbsolutePath() }, null, null);
-                            } catch (Exception ignored) {}
+                        if (directOutFile != null && directOutFile.exists()) {
+                            if (originalMtimeMs > 0L) {
+                                try { directOutFile.setLastModified(originalMtimeMs); } catch (Exception ignored) {}
+                            }
+                            if (!isVoiceDir) {
+                                try {
+                                    MediaScannerConnection.scanFile(MainActivity.this, new String[] { directOutFile.getAbsolutePath() }, null, null);
+                                } catch (Exception ignored) {}
+                            }
                         }
 
                         vibrate(30);

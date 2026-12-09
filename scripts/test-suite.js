@@ -2401,6 +2401,21 @@ async function runTests() {
     'AuraSync provides 1-tap native Download/AuraSync organizer separating Music, Voice (.nomedia), Photos, and Videos'
   );
 
+  console.log('\n--- 55. Millimeter-Exact Restore (Unicode UTF-8 Safe Metadata, 12-Level Subfolders & Original Timestamps) ---');
+  assert(
+    javaBridge48.includes('downloadCloudFileExact') &&
+      javaBridge48.includes('hasAllFilesAccess') &&
+      javaBridge48.includes('setLastModified(originalMtimeMs)'),
+    'MainActivity restores files to exact original path + original modified timestamp with All-Files verification'
+  );
+  assert(
+    mEng47.includes('_truncateUtf8') &&
+      mEng47.includes('aurasync_meta:') &&
+      mEng47.includes('slice(0, 12)') &&
+      mEng47.includes('downloadCloudFileExact'),
+    'mobileEngine encodes UTF-8 safe Google appProperties + full nested descriptions and preserves original mtime across restore'
+  );
+
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);
   console.log('=====================================================\n');

@@ -19,7 +19,7 @@ const CLOUD_OPTIONS = [
 ];
 
 export default function MobileHome({
-  version = '1.0.84',
+  version = '1.0.85',
   theme = 'dark',
   isDark: isDarkProp,
   liteMode: liteModeProp,
@@ -77,6 +77,7 @@ export default function MobileHome({
   const [showMoveSheet, setShowMoveSheet] = useState(false);
   const [showCopySheet, setShowCopySheet] = useState(false);
   const [showRestoreSheet, setShowRestoreSheet] = useState(false);
+  const [restoreAllFilesOk, setRestoreAllFilesOk] = useState(() => Boolean(mobileEngine.hasAllFilesAccess?.()));
   const [transferScope, setTransferScope] = useState('all'); // 'all' | 'folders'
   const [selectedFolders, setSelectedFolders] = useState(() => new Set());
   const [showAccountsSheet, setShowAccountsSheet] = useState(false);
@@ -193,17 +194,19 @@ export default function MobileHome({
   }, [isRtl, notifyToast, verifyCloudFolder]);
 
   useEffect(() => {
-    if (!runtimeInfo.isAndroidNative || (!showMoveSheet && !showCopySheet)) return undefined;
+    if (!runtimeInfo.isAndroidNative || (!showMoveSheet && !showCopySheet && !showRestoreSheet)) return undefined;
     const refreshScan = () => {
-      setDeviceScan(mobileEngine.scanDeviceMediaAndFiles());
+      if (showMoveSheet || showCopySheet) setDeviceScan(mobileEngine.scanDeviceMediaAndFiles());
+      if (showRestoreSheet) setRestoreAllFilesOk(Boolean(mobileEngine.hasAllFilesAccess?.()));
     };
+    refreshScan();
     document.addEventListener('visibilitychange', refreshScan);
     window.addEventListener('focus', refreshScan);
     return () => {
       document.removeEventListener('visibilitychange', refreshScan);
       window.removeEventListener('focus', refreshScan);
     };
-  }, [runtimeInfo.isAndroidNative, showMoveSheet, showCopySheet]);
+  }, [runtimeInfo.isAndroidNative, showMoveSheet, showCopySheet, showRestoreSheet]);
 
   const renderScanBreakdownCard = useCallback((modeLabelAr, modeLabelEn) => {
     if (!runtimeInfo.isAndroidNative || !deviceScan || !deviceScan.permissionGranted) return null;
@@ -1514,6 +1517,20 @@ export default function MobileHome({
         closeLabel={mt(isRtl, 'إغلاق', 'Close')}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+          {runtimeInfo.isAndroidNative && !restoreAllFilesOk && (
+            <div style={{ padding: '9px 11px', borderRadius: 11, background: 'var(--m-warning-soft)', border: '1px solid var(--m-warning-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--m-warning)', lineHeight: 1.45, textAlign: 'start' }}>
+                {mt(isRtl, 'لإرجاع كل ملف لنفس مجلده الأصلي بالملي (مثل ألبومات 1..10 والموسيقى والتنزيلات)، فعّل إذن الوصول لجميع الملفات:', 'Enable All-Files Access to restore every file to its exact original folder (1..10, Music, Downloads):')}
+              </span>
+              <button
+                type="button"
+                onClick={() => window.AuraSyncAndroid?.requestAllFilesPermission?.()}
+                style={{ flexShrink: 0, padding: '6px 10px', borderRadius: 9, border: 'none', background: 'var(--m-warning)', color: '#fff', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+              >
+                {mt(isRtl, 'تفعيل', 'Grant')}
+              </button>
+            </div>
+          )}
           {[
             { key: 'music', icon: '🎵', ar: 'استعادة الموسيقى والأغاني فقط', en: 'Restore Music & Songs Only', count: restoreCategoryStats.music },
             { key: 'voice', icon: '🎙️', ar: 'استعادة التسجيلات الصوتية والمكالمات', en: 'Restore Voice Notes & Calls', count: restoreCategoryStats.voice },

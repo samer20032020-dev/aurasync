@@ -1150,6 +1150,73 @@ class MobileEngine {
     );
   }
 
+  _truncateUtf8(str, maxBytes = 96) {
+    const raw = String(str || '');
+    if (!raw) return '';
+    if (typeof TextEncoder !== 'function') return raw.slice(0, Math.floor(maxBytes / 2));
+    const enc = new TextEncoder();
+    if (enc.encode(raw).length <= maxBytes) return raw;
+    let lo = 0;
+    let hi = raw.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (enc.encode(raw.slice(0, mid)).length <= maxBytes) lo = mid;
+      else hi = mid - 1;
+    }
+    return raw.slice(0, lo);
+  }
+
+  _extractMtimeMs(itemOrFile) {
+    if (!itemOrFile || typeof itemOrFile !== 'object') return 0;
+    if (itemOrFile.originalMtimeMs) return Number(itemOrFile.originalMtimeMs) || 0;
+    if (itemOrFile.lastModified) return Number(itemOrFile.lastModified) || 0;
+    if (itemOrFile.dateModifiedMs) return Number(itemOrFile.dateModifiedMs) || 0;
+    if (itemOrFile.dateModified) return (Number(itemOrFile.dateModified) || 0) * 1000;
+    return 0;
+  }
+
+  _buildGoogleFileMetadata(name, parentId, relDir, mimeType = '', mtimeMs = 0) {
+    const meta = { name, parents: [parentId] };
+    if (mimeType) meta.mimeType = mimeType;
+    const appProps = {};
+    if (relDir) appProps.aurasyncRelDir = this._truncateUtf8(relDir, 96);
+    if (mtimeMs > 0) appProps.aurasyncMtime = String(Math.round(mtimeMs));
+    if (Object.keys(appProps).length > 0) meta.appProperties = appProps;
+    if (relDir || mtimeMs > 0) {
+      meta.description = `aurasync_meta:${JSON.stringify({ r: relDir || '', m: mtimeMs > 0 ? Math.round(mtimeMs) : 0 })}`;
+    }
+    return meta;
+  }
+
+  _parseGoogleFileMetadata(fileObj, fallbackRelDir = '') {
+    let rel = '';
+    let mtimeMs = 0;
+    const desc = String(fileObj?.description || '');
+    if (desc.startsWith('aurasync_meta:')) {
+      try {
+        const parsed = JSON.parse(desc.slice('aurasync_meta:'.length));
+        if (parsed?.r) rel = parsed.r;
+        if (parsed?.m) mtimeMs = Number(parsed.m) || 0;
+      } catch (_) {}
+    } else if (desc.startsWith('aurasync_rel_dir:')) {
+      rel = desc.slice('aurasync_rel_dir:'.length);
+    }
+    const cleanRel = this._sanitizeRelDir(rel || fallbackRelDir || fileObj?.appProperties?.aurasyncRelDir || '');
+    if (!mtimeMs && fileObj?.appProperties?.aurasyncMtime) {
+      mtimeMs = Number(fileObj.appProperties.aurasyncMtime) || 0;
+    }
+    return { relDir: cleanRel, originalMtimeMs: mtimeMs };
+  }
+
+  hasAllFilesAccess() {
+    if (typeof window !== 'undefined' && typeof window.AuraSyncAndroid?.hasAllFilesAccess === 'function') {
+      try {
+        return Boolean(window.AuraSyncAndroid.hasAllFilesAccess());
+      } catch (_) {}
+    }
+    return false;
+  }
+
   _encodeDrivePathSegments(pathStr) {
     return String(pathStr || '')
       .split('/')
@@ -1161,7 +1228,7 @@ class MobileEngine {
   async _ensureGoogleSubfolder(token, rootFolderId, relDir) {
     const clean = this._sanitizeRelDir(relDir);
     if (!clean) return rootFolderId;
-    const segments = clean.split('/').filter(Boolean).slice(0, 6);
+    const segments = clean.split('/').filter(Boolean).slice(0, 12);
     let parentId = rootFolderId;
     let builtPath = '';
 
@@ -1370,7 +1437,7 @@ class MobileEngine {
           const q = encodeURIComponent(`'${cur.id}' in parents and trashed=false`);
           let pageToken = null;
           do {
-            const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=nextPageToken,files(id,name,size,mimeType,createdTime,thumbnailLink,webContentLink,appProperties)&pageSize=200${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+            const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=nextPageToken,files(id,name,size,mimeType,createdTime,thumbnailLink,webContentLink,appProperties,description)&pageSize=200${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
             const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
             if (!res.ok) {
               const errTxt = await res.text().catch(() => '');
@@ -1383,7 +1450,8 @@ class MobileEngine {
                 folderQueue.push({ id: f.id, relDir: subRel });
                 continue;
               }
-              const relDir = this._sanitizeRelDir(f.appProperties?.aurasyncRelDir || cur.relDir || '');
+              const parsedMeta = this._parseGoogleFileMetadata(f, cur.relDir);
+              const relDir = parsedMeta.relDir;
               const fType = this.classifyFileType(f.name, f.mimeType);
               remoteItems.push({
                 id: `gd_${f.id}`,
@@ -1393,6 +1461,7 @@ class MobileEngine {
                 type: fType,
                 audioKind: fType === 'audio' ? (this.isVoiceRecording(f.name, relDir, f.mimeType) ? 'voice' : 'music') : undefined,
                 relativeDir: relDir,
+                originalMtimeMs: parsedMeta.originalMtimeMs || undefined,
                 sizeMB: Math.max(0.1, Number(((Number(f.size) || 0) / (1024 * 1024)).toFixed(1))),
                 uploadedAt: f.createdTime ? new Date(f.createdTime).getTime() : Date.now(),
                 cloudFolder: MOBILE_FOLDER_NAME,
@@ -1516,9 +1585,9 @@ class MobileEngine {
     const mimeType = fileObj.type || 'application/octet-stream';
     const total = fileObj.size || 0;
     const relDir = this._extractRelativeDir(fileObj);
+    const mtimeMs = this._extractMtimeMs(fileObj);
     const targetParent = relDir ? await this._ensureGoogleSubfolder(token, folderId, relDir) : folderId;
-    const bodyMeta = { name, parents: [targetParent], mimeType };
-    if (relDir) bodyMeta.appProperties = { aurasyncRelDir: relDir.slice(0, 118) };
+    const bodyMeta = this._buildGoogleFileMetadata(name, targetParent, relDir, mimeType, mtimeMs);
 
     const initRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,size,mimeType,thumbnailLink', {
       method: 'POST',
@@ -1583,6 +1652,7 @@ class MobileEngine {
       type: fType,
       audioKind: fType === 'audio' ? (this.isVoiceRecording(name, relDir, mimeType) ? 'voice' : 'music') : undefined,
       relativeDir: relDir,
+      originalMtimeMs: mtimeMs || undefined,
       sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || total)) / (1024 * 1024)).toFixed(1))),
       uploadedAt: Date.now(),
       cloudFolder: MOBILE_FOLDER_NAME,
@@ -1830,6 +1900,7 @@ class MobileEngine {
     const mimeType = fileObj.type || 'application/octet-stream';
     const size = Number(fileObj.size || 0);
     const relDir = this._extractRelativeDir(fileObj);
+    const mtimeMs = this._extractMtimeMs(fileObj);
     const fType = this.classifyFileType(name, mimeType);
     const audioKind = fType === 'audio' ? (this.isVoiceRecording(name, relDir, mimeType) ? 'voice' : 'music') : undefined;
 
@@ -1838,8 +1909,7 @@ class MobileEngine {
         return this._uploadGoogleResumable(token, folderId, fileObj, onChunkProgress);
       }
       const targetParent = relDir ? await this._ensureGoogleSubfolder(token, folderId, relDir) : folderId;
-      const metadata = { name, parents: [targetParent] };
-      if (relDir) metadata.appProperties = { aurasyncRelDir: relDir.slice(0, 118) };
+      const metadata = this._buildGoogleFileMetadata(name, targetParent, relDir, '', mtimeMs);
       const form = new FormData();
       form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
       form.append('file', fileObj);
@@ -1862,6 +1932,7 @@ class MobileEngine {
         type: fType,
         audioKind,
         relativeDir: relDir,
+        originalMtimeMs: mtimeMs || undefined,
         sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || size)) / (1024 * 1024)).toFixed(1))),
         uploadedAt: Date.now(),
         cloudFolder: MOBILE_FOLDER_NAME,
@@ -1896,6 +1967,7 @@ class MobileEngine {
         type: fType,
         audioKind,
         relativeDir: relDir,
+        originalMtimeMs: mtimeMs || undefined,
         sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || size)) / (1024 * 1024)).toFixed(1))),
         uploadedAt: Date.now(),
         cloudFolder: MOBILE_FOLDER_NAME,
@@ -1933,6 +2005,7 @@ class MobileEngine {
         type: fType,
         audioKind,
         relativeDir: relDir,
+        originalMtimeMs: mtimeMs || undefined,
         sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || size)) / (1024 * 1024)).toFixed(1))),
         uploadedAt: Date.now(),
         cloudFolder: MOBILE_FOLDER_NAME,
@@ -1949,6 +2022,7 @@ class MobileEngine {
     const transferId = `tx_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 6)}`;
     const safeName = item.name || `shared_${Date.now()}_${index}`;
     const relDir = this._extractRelativeDir(item);
+    const mtimeMs = this._extractMtimeMs(item);
     let uploadUrl = '';
     let method = 'POST';
     let headers = { Authorization: `Bearer ${token}` };
@@ -1970,8 +2044,7 @@ class MobileEngine {
       });
     } else {
       const targetParent = relDir ? await this._ensureGoogleSubfolder(token, folderId, relDir) : folderId;
-      const bodyMeta = { name: safeName, parents: [targetParent] };
-      if (relDir) bodyMeta.appProperties = { aurasyncRelDir: relDir.slice(0, 118) };
+      const bodyMeta = this._buildGoogleFileMetadata(safeName, targetParent, relDir, '', mtimeMs);
       const initRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,size,mimeType,thumbnailLink', {
         method: 'POST',
         headers: {
@@ -2038,6 +2111,7 @@ class MobileEngine {
       type: fType,
       audioKind,
       relativeDir: relDir,
+      originalMtimeMs: mtimeMs || undefined,
       sizeMB: item.sizeMB != null ? Number(item.sizeMB) : (meta.size ? Math.max(0.1, Number((Number(meta.size) / 1048576).toFixed(1))) : 0),
       uploadedAt: Date.now(),
       cloudFolder: MOBILE_FOLDER_NAME,
@@ -2707,9 +2781,9 @@ class MobileEngine {
     return updated;
   }
 
-  async _downloadNative(fileName, url, method, headersObj, relativeDir = '') {
+  async _downloadNative(fileName, url, method, headersObj, relativeDir = '', originalMtimeMs = 0) {
     const transferId = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    if (window.AuraSyncAndroid?.downloadCloudFileToDir || window.AuraSyncAndroid?.downloadCloudFileReal) {
+    if (window.AuraSyncAndroid?.downloadCloudFileExact || window.AuraSyncAndroid?.downloadCloudFileToDir || window.AuraSyncAndroid?.downloadCloudFileReal) {
       return await new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           if (this.nativeDownloadWaiters.delete(transferId)) {
@@ -2718,7 +2792,17 @@ class MobileEngine {
         }, NATIVE_WAIT_TIMEOUT);
         this.nativeDownloadWaiters.set(transferId, { resolve, reject, timer });
         try {
-          if (window.AuraSyncAndroid.downloadCloudFileToDir) {
+          if (window.AuraSyncAndroid.downloadCloudFileExact) {
+            window.AuraSyncAndroid.downloadCloudFileExact(
+              transferId,
+              fileName,
+              url,
+              method || 'GET',
+              JSON.stringify(headersObj || {}),
+              this._sanitizeRelDir(relativeDir || ''),
+              Math.max(0, Math.round(Number(originalMtimeMs || 0)))
+            );
+          } else if (window.AuraSyncAndroid.downloadCloudFileToDir) {
             window.AuraSyncAndroid.downloadCloudFileToDir(
               transferId,
               fileName,
@@ -2758,14 +2842,15 @@ class MobileEngine {
     const token = await this.ensureValidToken(prov);
     if (!token) throw new Error('Authentication expired — please sign in again');
     const targetRelDir = this._sanitizeRelDir(file.relativeDir || '');
+    const targetMtimeMs = this._extractMtimeMs(file);
 
     if (prov === 'dropbox' && file.cloudFileId) {
       const dropboxHeaders = {
         Authorization: `Bearer ${token}`,
         'Dropbox-API-Arg': encodeDropboxArg({ path: file.cloudFileId })
       };
-      if (typeof window !== 'undefined' && (window.AuraSyncAndroid?.downloadCloudFileToDir || window.AuraSyncAndroid?.downloadCloudFileReal)) {
-        await this._downloadNative(file.name, 'https://content.dropboxapi.com/2/files/download', 'POST', dropboxHeaders, targetRelDir);
+      if (typeof window !== 'undefined' && (window.AuraSyncAndroid?.downloadCloudFileExact || window.AuraSyncAndroid?.downloadCloudFileToDir || window.AuraSyncAndroid?.downloadCloudFileReal)) {
+        await this._downloadNative(file.name, 'https://content.dropboxapi.com/2/files/download', 'POST', dropboxHeaders, targetRelDir, targetMtimeMs);
         return true;
       }
       const res = await fetch('https://content.dropboxapi.com/2/files/download', {
@@ -2781,8 +2866,8 @@ class MobileEngine {
     if (file.downloadUrl) {
       const sendAuth = !(prov === 'onedrive' && !String(file.downloadUrl).startsWith('https://graph.microsoft.com/'));
       const headers = sendAuth ? { Authorization: `Bearer ${token}` } : {};
-      if (typeof window !== 'undefined' && (window.AuraSyncAndroid?.downloadCloudFileToDir || window.AuraSyncAndroid?.downloadCloudFileReal || window.AuraSyncAndroid?.downloadCloudFileWithAuth)) {
-        await this._downloadNative(file.name, file.downloadUrl, 'GET', headers, targetRelDir);
+      if (typeof window !== 'undefined' && (window.AuraSyncAndroid?.downloadCloudFileExact || window.AuraSyncAndroid?.downloadCloudFileToDir || window.AuraSyncAndroid?.downloadCloudFileReal || window.AuraSyncAndroid?.downloadCloudFileWithAuth)) {
+        await this._downloadNative(file.name, file.downloadUrl, 'GET', headers, targetRelDir, targetMtimeMs);
         return true;
       }
       const res = await fetch(file.downloadUrl, { headers });
