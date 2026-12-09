@@ -137,7 +137,7 @@ function SegmentedChoice({ options, value, onSelect, ariaLabel }) {
  * Built with Soft-Luxury Dark/Light tokens, GPU-safe interactions, and honest engine wiring.
  */
 export default function MobileSettings({
-  version = '1.0.86',
+  version = '1.0.87',
   theme = 'dark',
   isDark: isDarkProp,
   language: languageProp,
@@ -642,8 +642,10 @@ export default function MobileSettings({
     }
     mobileEngine.requestAllFilesPermission?.();
     notify(
-      mt(isRtl, 'جاري فتح شاشة إذن الوصول لجميع الملفات...', 'Opening Android All-Files Access settings…'),
-      'info'
+      permStatus.allFiles
+        ? mt(isRtl, '✓ إذن الوصول لجميع الملفات مفعّل بالفعل — فتح إعدادات النظام للمراجعة', '✓ All-Files Access already granted — opening settings')
+        : mt(isRtl, 'جاري فتح شاشة إذن الوصول لجميع الملفات...', 'Opening Android All-Files Access settings…'),
+      permStatus.allFiles ? 'success' : 'info'
     );
   };
 
@@ -1407,7 +1409,7 @@ export default function MobileSettings({
               </MobileButton>
               {runtimeInfo.isAndroidNative && (
                 <MobileButton variant="secondary" onClick={handleRequestAllFiles} style={{ padding: '7px 10px', fontSize: 11.5 }}>
-                  {mt(isRtl, 'الكل', 'All')}
+                  {permStatus.allFiles ? mt(isRtl, 'مفعّل ✓', 'All ✓') : mt(isRtl, 'الكل', 'All')}
                 </MobileButton>
               )}
             </div>

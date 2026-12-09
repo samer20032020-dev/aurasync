@@ -986,13 +986,23 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void requestAllFilesPermission() {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 try {
                     Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
                     intent.setData(Uri.fromParts("package", getPackageName(), null));
                     startActivity(intent);
+                    return;
+                } catch (Exception ignored) {}
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                    return;
                 } catch (Exception ignored) {}
             }
+            try {
+                Intent appDetails = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                appDetails.setData(Uri.fromParts("package", getPackageName(), null));
+                startActivity(appDetails);
+            } catch (Exception ignored) {}
         }
 
         private void dispatchNotification(final String title, final String body, final boolean openUpdateSheet) {

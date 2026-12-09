@@ -70,7 +70,7 @@ function getExpectedPinLength() {
 }
 
 export default function MobileApp({
-  version = '1.0.86',
+  version = '1.0.87',
   onSwitchToDesktop,
 }) {
   const { language, setLanguage } = useTranslation();
@@ -1138,8 +1138,8 @@ export default function MobileApp({
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <div style={{ minWidth: 0, flex: 1, textAlign: 'start' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 800, color: 'var(--m-text-primary)' }}>
-                <span>
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontSize: 12, fontWeight: 800, color: 'var(--m-text-primary)' }}>
+                <span style={{ whiteSpace: 'nowrap' }}>
                   {transferState.paused
                     ? mt(isRtl, '⏸ متوقف مؤقتاً', '⏸ Paused')
                     : transferState.mode === 'move'
@@ -1148,7 +1148,7 @@ export default function MobileApp({
                     ? mt(isRtl, '⬇️ استعادة للموبايل', '⬇️ Restoring to Phone')
                     : mt(isRtl, '☁️ نسخ كامل سريع', '☁️ Fast Cloud Copy')}
                 </span>
-                <span className="m-tabular" dir="ltr" style={{ fontSize: 11, fontWeight: 700, color: 'var(--m-accent)' }}>
+                <span className="m-tabular" dir="ltr" style={{ fontSize: 11, fontWeight: 700, color: 'var(--m-accent)', whiteSpace: 'nowrap' }}>
                   ({transferState.done}/{transferState.total} • {transferState.percent}%)
                 </span>
                 {!transferState.paused && transferState.speedText && (
@@ -1163,6 +1163,7 @@ export default function MobileApp({
                       background: 'var(--m-success-soft)',
                       color: 'var(--m-success)',
                       border: '1px solid var(--m-success-border)',
+                      whiteSpace: 'nowrap',
                     }}
                   >
                     ⚡ {transferState.speedText}
@@ -1401,7 +1402,9 @@ export default function MobileApp({
           className={!liteMode ? 'm-fade-in' : undefined}
           style={{
             position: 'fixed',
-            bottom: 'calc(82px + env(safe-area-inset-bottom, 0px))',
+            bottom: transferState?.active
+              ? 'calc(168px + env(safe-area-inset-bottom, 0px))'
+              : 'calc(82px + env(safe-area-inset-bottom, 0px))',
             left: 16,
             right: 16,
             maxWidth: 448,

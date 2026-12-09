@@ -2425,6 +2425,14 @@ async function runTests() {
     'MobileSettings features upgraded Control Hub with Wi-Fi-only switch, interactive 5-permission health chips & full policy cards'
   );
 
+  console.log('\n--- 57. Always-Open All-Files Settings Intent & Non-Overlapping Toast Stack ---');
+  assert(
+    javaBridge48.includes('ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION') &&
+      mApp47.includes("calc(168px + env(safe-area-inset-bottom, 0px))") &&
+      mSet47.includes("All-Files Access already granted"),
+    'MainActivity opens All-Files settings reliably even when granted and MobileApp lifts toast above transfer bar'
+  );
+
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);
   console.log('=====================================================\n');
