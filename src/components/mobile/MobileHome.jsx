@@ -19,7 +19,7 @@ const CLOUD_OPTIONS = [
 ];
 
 export default function MobileHome({
-  version = '1.0.77',
+  version = '1.0.78',
   theme = 'dark',
   isDark: isDarkProp,
   liteMode: liteModeProp,
@@ -187,6 +187,71 @@ export default function MobileHome({
       unsub();
     };
   }, [isRtl, notifyToast, verifyCloudFolder]);
+
+  useEffect(() => {
+    if (!runtimeInfo.isAndroidNative || (!showMoveSheet && !showCopySheet)) return undefined;
+    const refreshScan = () => {
+      setDeviceScan(mobileEngine.scanDeviceMediaAndFiles());
+    };
+    document.addEventListener('visibilitychange', refreshScan);
+    window.addEventListener('focus', refreshScan);
+    return () => {
+      document.removeEventListener('visibilitychange', refreshScan);
+      window.removeEventListener('focus', refreshScan);
+    };
+  }, [runtimeInfo.isAndroidNative, showMoveSheet, showCopySheet]);
+
+  const renderScanBreakdownCard = useCallback((modeLabelAr, modeLabelEn) => {
+    if (!runtimeInfo.isAndroidNative || !deviceScan || !deviceScan.permissionGranted) return null;
+    const cats = deviceScan.categories;
+    const pills = cats
+      ? [
+          cats.images > 0 && { key: 'img', tone: 'info', label: mt(isRtl, `صور: ${cats.images}`, `Photos: ${cats.images}`) },
+          cats.videos > 0 && { key: 'vid', tone: 'info', label: mt(isRtl, `فيديو: ${cats.videos}`, `Videos: ${cats.videos}`) },
+          cats.audio > 0 && { key: 'aud', tone: 'neutral', label: mt(isRtl, `صوت: ${cats.audio}`, `Audio: ${cats.audio}`) },
+          cats.downloads > 0 && { key: 'dl', tone: 'accent', label: mt(isRtl, `تنزيلات: ${cats.downloads}`, `Downloads: ${cats.downloads}`) },
+          cats.apks > 0 && { key: 'apk', tone: 'warning', label: `APK: ${cats.apks}` },
+          cats.archives > 0 && { key: 'zip', tone: 'warning', label: mt(isRtl, `مضغوطة: ${cats.archives}`, `Archives: ${cats.archives}`) },
+          cats.docs > 0 && { key: 'doc', tone: 'success', label: mt(isRtl, `مستندات/أخرى: ${cats.docs}`, `Docs/Other: ${cats.docs}`) },
+        ].filter(Boolean)
+      : [];
+
+    return (
+      <MobileCard padding="12px 14px" style={{ background: 'var(--m-bg-surface-2)' }}>
+        <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--m-text-primary)' }}>
+          {mt(
+            isRtl,
+            `تم العثور على ${deviceScan.count.toLocaleString()} ملف (${deviceScan.totalMB} MB)`,
+            `Found ${deviceScan.count.toLocaleString()} item(s) (${deviceScan.totalMB} MB)`
+          )}
+        </div>
+        {pills.length > 0 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 7 }}>
+            {pills.map((p) => (
+              <MobileStatusPill key={p.key} tone={p.tone} label={p.label} />
+            ))}
+          </div>
+        )}
+        <div style={{ fontSize: 11.5, color: 'var(--m-text-secondary)', marginTop: 6, lineHeight: 1.5 }}>
+          {mt(isRtl, modeLabelAr, modeLabelEn)}
+        </div>
+        {!deviceScan.hasAllFilesAccess && (
+          <div style={{ marginTop: 8, padding: '8px 10px', borderRadius: 10, background: 'var(--m-warning-soft)', border: '1px solid var(--m-warning-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--m-warning)', lineHeight: 1.4 }}>
+              {mt(isRtl, 'لرفع كل شي حرفياً (التنزيلات + APK + ZIP + المستندات):', 'Enable All-Files Access for Downloads, APKs & ZIPs:')}
+            </span>
+            <button
+              type="button"
+              onClick={() => window.AuraSyncAndroid?.requestAllFilesPermission?.()}
+              style={{ flexShrink: 0, padding: '6px 10px', borderRadius: 9, border: 'none', background: 'var(--m-warning)', color: '#fff', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+            >
+              {mt(isRtl, 'تفعيل', 'Grant')}
+            </button>
+          </div>
+        )}
+      </MobileCard>
+    );
+  }, [runtimeInfo.isAndroidNative, deviceScan, isRtl]);
 
   // Unlock pending native Android OAuth state if user cancels Chrome Custom Tab and returns
   useEffect(() => {
@@ -1107,22 +1172,10 @@ export default function MobileHome({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, textAlign: 'start' }}>
           {runtimeInfo.isAndroidNative ? (
             deviceScan && deviceScan.permissionGranted ? (
-              <MobileCard padding="12px 14px" style={{ background: 'var(--m-bg-surface-2)' }}>
-                <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--m-text-primary)' }}>
-                  {mt(
-                    isRtl,
-                    `تم العثور على ${deviceScan.count.toLocaleString()} ملف (${deviceScan.totalMB} MB)`,
-                    `Found ${deviceScan.count.toLocaleString()} item(s) (${deviceScan.totalMB} MB)`
-                  )}
-                </div>
-                <div style={{ fontSize: 11.5, color: 'var(--m-text-secondary)', marginTop: 4, lineHeight: 1.5 }}>
-                  {mt(
-                    isRtl,
-                    'سيتم رفع المعرض والملفات إلى Drive ثم حذف النسخ المحلية لتوفير هذه المساحة.',
-                    'Uploads all photos, videos & files to Drive, then clears local copies.'
-                  )}
-                </div>
-              </MobileCard>
+              renderScanBreakdownCard(
+                'سيتم رفع المعرض والتحميلات والمستندات والملفات إلى Drive ثم حذف النسخ المحلية لتوفير هذه المساحة.',
+                'Uploads photos, videos, downloads, APKs, archives & docs to Drive, then clears local copies.'
+              )
             ) : (
               <MobileButton
                 variant="secondary"
@@ -1181,6 +1234,10 @@ export default function MobileHome({
         closeLabel={mt(isRtl, 'إغلاق', 'Close')}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {renderScanBreakdownCard(
+            'سيتم نسخ كل الصور والفيديوهات والتحميلات والمستندات والملفات إلى Drive مع إبقائها على هاتفك.',
+            'Copies photos, videos, downloads, APKs, archives & docs to Drive while keeping local copies.'
+          )}
           {runtimeInfo.isAndroidNative && (
             <MobileButton variant="primary" fullWidth onClick={() => executeNativeFullBatch('copy')}>
               {mt(

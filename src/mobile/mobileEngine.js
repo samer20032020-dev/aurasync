@@ -228,6 +228,12 @@ class MobileEngine {
         if (delta > 0) this._recordTransferBytes(this._activeTransfer, delta);
       };
 
+      window.onAuraSyncTransferCommand = (cmd) => {
+        if (cmd === 'pause') this.pauseActiveTransfer();
+        else if (cmd === 'resume') this.resumeActiveTransfer();
+        else if (cmd === 'cancel') this.cancelActiveTransfer();
+      };
+
       window.onAuraSyncNativeUploadResult = (result) => {
         if (!result || !result.transferId) return;
         const waiter = this.nativeUploadWaiters.get(result.transferId);
@@ -1915,7 +1921,43 @@ class MobileEngine {
     if (now - (this._lastSpeedEmitAt || 0) >= 350) {
       this._lastSpeedEmitAt = now;
       this.notifyListeners('transfer_progress', this.getTransferState());
+      this._syncNativeBackgroundNotification(ctrl, false);
     }
+  }
+
+  _buildBgNotifPayload(ctrl) {
+    const isAr = (this.settings?.language || 'ar') === 'ar';
+    const counts = `(${ctrl.done}/${ctrl.total})`;
+    let title = `AuraSync ${counts}`;
+    if (ctrl.paused) {
+      title = isAr ? `⏸ متوقف مؤقتاً ${counts}` : `⏸ Paused ${counts}`;
+    } else if (ctrl.mode === 'move') {
+      title = isAr ? `🚀 نقل ومسح سريع ${counts}` : `🚀 Fast Move & Free ${counts}`;
+    } else if (ctrl.mode === 'restore') {
+      title = isAr ? `⬇️ استعادة للموبايل ${counts}` : `⬇️ Restoring Files ${counts}`;
+    } else {
+      title = isAr ? `☁️ نسخ سحابي شامل ${counts}` : `☁️ Cloud Backup ${counts}`;
+    }
+    const speed = ctrl.paused ? '' : this.formatSpeed(this._getTransferSpeedBps(ctrl));
+    const subtitle = [`${ctrl.percent}%`, speed, ctrl.currentName || ''].filter(Boolean).join(' • ');
+    return { title, subtitle, percent: Math.max(0, Math.min(100, Number(ctrl.percent || 0))), paused: Boolean(ctrl.paused) };
+  }
+
+  _syncNativeBackgroundNotification(ctrl, isStart = false) {
+    if (!ctrl || typeof window === 'undefined') return;
+    const bridge = window.AuraSyncAndroid;
+    if (!bridge) return;
+    const now = Date.now();
+    if (!isStart && now - (this._lastBgNotifAt || 0) < 450) return;
+    this._lastBgNotifAt = now;
+    try {
+      const { title, subtitle, percent, paused } = this._buildBgNotifPayload(ctrl);
+      if (isStart && bridge.startBackgroundTransfer) {
+        bridge.startBackgroundTransfer(title, subtitle, percent, paused);
+      } else if (bridge.updateBackgroundTransfer) {
+        bridge.updateBackgroundTransfer(title, subtitle, percent, paused);
+      }
+    } catch (_) {}
   }
 
   getTransferState() {
@@ -1967,8 +2009,10 @@ class MobileEngine {
     this._activeTransfer = ctrl;
     this._lastCheckpointAt = 0;
     this._lastSpeedEmitAt = 0;
+    this._lastBgNotifAt = 0;
     this._savePendingJobFromControl(ctrl);
     this.notifyListeners('transfer_progress', this.getTransferState());
+    this._syncNativeBackgroundNotification(ctrl, true);
     return { ctrl, keyedItems };
   }
 
@@ -1980,6 +2024,8 @@ class MobileEngine {
       this._savePendingJobFromControl(ctrl);
     }
     this.notifyListeners('transfer_progress', this.getTransferState());
+    if (force) this._lastBgNotifAt = 0;
+    this._syncNativeBackgroundNotification(ctrl, false);
   }
 
   _finishTransferControl(ctrl) {
@@ -1994,6 +2040,11 @@ class MobileEngine {
     if (this._activeTransfer === ctrl) {
       this._activeTransfer = null;
       this.notifyListeners('transfer_progress', this.getTransferState());
+      try {
+        if (typeof window !== 'undefined' && window.AuraSyncAndroid?.stopBackgroundTransfer) {
+          window.AuraSyncAndroid.stopBackgroundTransfer();
+        }
+      } catch (_) {}
     }
   }
 
@@ -2524,6 +2575,7 @@ class MobileEngine {
           nativeSupported: true,
           permissionGranted: Boolean(raw.permissionGranted),
           hasAllFilesAccess: Boolean(raw.hasAllFilesAccess),
+          categories: raw.categories || null,
           items: Array.isArray(raw.items) ? raw.items : [],
           count: Number(raw.count || 0),
           totalBytes: Number(raw.totalBytes || 0),
@@ -2531,7 +2583,7 @@ class MobileEngine {
         };
       }
     } catch (_) {}
-    return { nativeSupported: false, permissionGranted: false, hasAllFilesAccess: false, items: [], count: 0, totalBytes: 0, totalMB: 0 };
+    return { nativeSupported: false, permissionGranted: false, hasAllFilesAccess: false, categories: null, items: [], count: 0, totalBytes: 0, totalMB: 0 };
   }
 
   async moveAndFreeSpace(rawItems = null, onProgress = null, options = {}) {
@@ -3153,7 +3205,20 @@ class MobileEngine {
       updateNotifications: next,
       permissions: updatedPerms
     });
+    if (!next && typeof window !== 'undefined' && window.AuraSyncAndroid?.cancelAppNotifications) {
+      try { window.AuraSyncAndroid.cancelAppNotifications(); } catch (_) {}
+    }
     return updatedPerms;
+  }
+
+  openSystemNotificationSettings() {
+    if (typeof window !== 'undefined' && window.AuraSyncAndroid?.openNotificationSettings) {
+      try {
+        window.AuraSyncAndroid.openNotificationSettings();
+        return true;
+      } catch (_) {}
+    }
+    return false;
   }
 
   async notifyTransferComplete(title = 'AuraSync', body = '') {

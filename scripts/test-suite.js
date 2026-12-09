@@ -2291,6 +2291,31 @@ async function runTests() {
     'MobileApp renders live transfer speed badge in the global floating bar'
   );
 
+  console.log('\n--- 49. Background Foreground Service, Full Device Scanner (Downloads/APK/ZIP/Docs) & Quiet Notifications ---');
+  const bgServiceFile = fs.readFileSync(path.join(rootDir, 'mobile', 'android', 'src', 'com', 'aurasync', 'mobile', 'AuraSyncTransferService.java'), 'utf8');
+  const manifest49 = fs.readFileSync(path.join(rootDir, 'mobile', 'android', 'AndroidManifest.xml'), 'utf8');
+  assert(
+    bgServiceFile.includes('FOREGROUND_SERVICE_TYPE_DATA_SYNC') &&
+      bgServiceFile.includes('setOngoing(true)') &&
+      bgServiceFile.includes('setProgress(100') &&
+      manifest49.includes('.AuraSyncTransferService'),
+    'Android defines AuraSyncTransferService Foreground Service with ongoing status-bar progress notification & wake/wifi locks'
+  );
+  assert(
+    javaBridge48.includes('!transferActiveInBg') &&
+      javaBridge48.includes('startBackgroundTransfer') &&
+      javaBridge48.includes('walkAllDeviceFiles') &&
+      javaBridge48.includes('MediaStore.Downloads.EXTERNAL_CONTENT_URI') &&
+      javaBridge48.includes('cancelAppNotifications'),
+    'MainActivity keeps WebView active during background transfers, scans all device files/APKs/ZIPs/Downloads, and manages notifications cleanly'
+  );
+  assert(
+    mApp47.includes('isNotificationsEnabled?.() === false') &&
+      mEng47.includes('onAuraSyncTransferCommand') &&
+      mEng47.includes('startBackgroundTransfer'),
+    'MobileApp suppresses passive toasts when muted and mobileEngine drives Android Foreground Service notification'
+  );
+
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);
   console.log('=====================================================\n');

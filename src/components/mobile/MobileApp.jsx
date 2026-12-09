@@ -70,7 +70,7 @@ function getExpectedPinLength() {
 }
 
 export default function MobileApp({
-  version = '1.0.77',
+  version = '1.0.78',
   onSwitchToDesktop,
 }) {
   const { language, setLanguage } = useTranslation();
@@ -139,7 +139,11 @@ export default function MobileApp({
     };
   }, []);
 
-  const showToast = useCallback((msg, type = 'info') => {
+  const showToast = useCallback((msg, type = 'info', opts = {}) => {
+    const force = Boolean(opts && opts.force);
+    if (!force && type !== 'error' && mobileEngine.isNotificationsEnabled?.() === false) {
+      return;
+    }
     triggerHaptic(20);
     if (toastTimerRef.current) {
       clearTimeout(toastTimerRef.current);

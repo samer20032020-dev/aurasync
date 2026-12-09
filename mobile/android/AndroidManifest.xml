@@ -79,5 +79,10 @@
             android:authorities="com.aurasync.mobile.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
+
+        <service
+            android:name=".AuraSyncTransferService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

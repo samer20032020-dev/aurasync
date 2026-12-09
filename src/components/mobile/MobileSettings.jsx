@@ -137,7 +137,7 @@ function SegmentedChoice({ options, value, onSelect, ariaLabel }) {
  * Built with Soft-Luxury Dark/Light tokens, GPU-safe interactions, and honest engine wiring.
  */
 export default function MobileSettings({
-  version = '1.0.77',
+  version = '1.0.78',
   theme = 'dark',
   isDark: isDarkProp,
   language: languageProp,
@@ -164,9 +164,9 @@ export default function MobileSettings({
   const isOnline = typeof isOnlineProp === 'boolean' ? isOnlineProp : engineOnline;
 
   const notify = useCallback(
-    (msg, type = 'info') => {
+    (msg, type = 'info', opts = {}) => {
       const handler = onShowToast || showToast;
-      if (typeof handler === 'function') handler(msg, type);
+      if (typeof handler === 'function') handler(msg, type, opts);
     },
     [onShowToast, showToast]
   );
@@ -562,25 +562,41 @@ export default function MobileSettings({
       ...(settings.permissions || {}),
       notifications: next,
     };
-    if (next) {
-      if (runtimeInfo.isAndroidNative && !permStatus.notifications) {
-        try { window.AuraSyncAndroid?.requestStoragePermissions?.(); } catch (_) {}
-      } else if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
-        try { await Notification.requestPermission(); } catch (_) {}
-      }
-    }
     setSettings((prev) => ({
       ...prev,
       notificationsEnabled: next,
       updateNotifications: next,
       permissions: updatedPerms
     }));
-    notify(
-      next
-        ? mt(isRtl, '✓ تم تفعيل إشعارات النقل والتحديثات', '✓ Transfer & update notifications enabled')
-        : mt(isRtl, '🔕 الوضع الصامت نشط — تم كتم جميع الإشعارات', '🔕 Quiet mode enabled — notifications muted'),
-      'info'
-    );
+    if (next) {
+      let osOk = Boolean(permStatus.notifications);
+      if (runtimeInfo.isAndroidNative && !osOk) {
+        try { window.AuraSyncAndroid?.requestStoragePermissions?.(); } catch (_) {}
+      } else if (typeof window !== 'undefined' && 'Notification' in window) {
+        if (Notification.permission === 'default') {
+          try { osOk = (await Notification.requestPermission()) === 'granted'; } catch (_) {}
+        } else {
+          osOk = Notification.permission === 'granted';
+        }
+      }
+      mobileEngine.notifyTransferComplete?.(
+        mt(isRtl, '✓ تم تفعيل إشعارات AuraSync', '✓ AuraSync Notifications Enabled'),
+        mt(isRtl, 'ستصلك تنبيهات اكتمال النقل والتحديثات هنا', 'Transfer completion & update alerts are now active')
+      );
+      notify(
+        osOk || !runtimeInfo.isAndroidNative
+          ? mt(isRtl, '✓ تم تفعيل إشعارات النظام والتطبيق بنجاح', '✓ System & app notifications active')
+          : mt(isRtl, '✓ مفعّل — اسمح بإشعارات النظام عند ظهور الطلب أو من الزر أدناه', '✓ On — allow system notification permission if prompted'),
+        'success',
+        { force: true }
+      );
+    } else {
+      notify(
+        mt(isRtl, '🔕 الوضع الصامت مفعل — تم كتم التنبيهات وإشعارات الاكتمال', '🔕 Quiet mode on — completion & popup alerts muted'),
+        'info',
+        { force: true }
+      );
+    }
   };
 
   const handleRequestAllFiles = () => {
@@ -1154,18 +1170,45 @@ export default function MobileSettings({
             subtitle={mt(
               isRtl,
               notificationsEnabled
-                ? 'مفعّلة — تصلك عند اكتمال النقل أو التحديث'
-                : 'صامت — تم كتم الإشعارات تماماً',
+                ? (runtimeInfo.isAndroidNative && !permStatus.notifications
+                  ? 'مفعّل بالتطبيق — اضغط هنا لمنح إذن إشعارات النظام'
+                  : 'مفعّلة — تصلك إشعارات الاكتمال والتحديثات والتنبيهات')
+                : 'صامت — تم كتم إشعارات الاكتمال والتنبيهات تماماً',
               notificationsEnabled
-                ? 'On — alerts for transfers & updates'
-                : 'Muted — quiet mode active'
+                ? (runtimeInfo.isAndroidNative && !permStatus.notifications
+                  ? 'App On — grant Android OS notification permission'
+                  : 'On — transfer, update & popup alerts active')
+                : 'Muted — alerts & popup banners silenced'
             )}
           >
-            <MobileToggle
-              value={notificationsEnabled}
-              onChange={handleToggleNotifications}
-              label={mt(isRtl, 'تفعيل أو كتم الإشعارات', 'Toggle Notifications')}
-            />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              {notificationsEnabled && runtimeInfo.isAndroidNative && !permStatus.notifications && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    mobileEngine.openSystemNotificationSettings?.();
+                  }}
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 800,
+                    padding: '4px 8px',
+                    borderRadius: 8,
+                    border: '1px solid var(--m-warning-border)',
+                    background: 'var(--m-warning-soft)',
+                    color: 'var(--m-warning)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {mt(isRtl, 'إذن النظام', 'OS Perm')}
+                </button>
+              )}
+              <MobileToggle
+                value={notificationsEnabled}
+                onChange={handleToggleNotifications}
+                label={mt(isRtl, 'تفعيل أو كتم الإشعارات', 'Toggle Notifications')}
+              />
+            </div>
           </MobileSettingRow>
 
           <MobileSettingRow

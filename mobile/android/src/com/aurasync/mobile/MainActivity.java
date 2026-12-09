@@ -5,11 +5,14 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentUris;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
@@ -29,6 +32,7 @@ import android.view.Window;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -45,6 +49,7 @@ import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -81,6 +86,8 @@ public class MainActivity extends Activity {
     private volatile boolean pendingOpenUpdateSheet = false;
     private volatile boolean pageLoaded = false;
     private volatile boolean activityResumed = false;
+    private volatile boolean transferActiveInBg = false;
+    private BroadcastReceiver transferCmdReceiver = null;
     private volatile ServerSocket oauthServerSocket = null;
     private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
 
@@ -109,6 +116,36 @@ public class MainActivity extends Activity {
         configureWindowStyle(true);
 
         try {
+            transferCmdReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (intent == null) return;
+                    final String cmd = intent.getStringExtra(AuraSyncTransferService.EXTRA_CMD);
+                    if (cmd == null || cmd.isEmpty() || webView == null) return;
+                    webView.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                if (webView != null) {
+                                    webView.evaluateJavascript(
+                                        "if (window.onAuraSyncTransferCommand) { window.onAuraSyncTransferCommand(" + JSONObject.quote(cmd) + "); }",
+                                        null
+                                    );
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                    });
+                }
+            };
+            IntentFilter cmdFilter = new IntentFilter(AuraSyncTransferService.BROADCAST_TRANSFER_COMMAND);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(transferCmdReceiver, cmdFilter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(transferCmdReceiver, cmdFilter);
+            }
+        } catch (Throwable ignored) {}
+
+        try {
             handleIncomingIntent(getIntent());
         } catch (Throwable intentErr) {
             android.util.Log.e("AuraSyncInit", "Failed handling launch intent", intentErr);
@@ -134,7 +171,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         activityResumed = false;
         try {
-            if (webView != null) {
+            if (webView != null && !transferActiveInBg) {
                 webView.onPause();
             }
         } catch (Throwable ignored) {}
@@ -986,7 +1023,7 @@ public class MainActivity extends Activity {
                     .setContentIntent(contentIntent)
                     .setAutoCancel(true);
 
-                int notifId = openUpdateSheet ? 9102 : (int) (System.currentTimeMillis() & 0x7fffffff);
+                int notifId = openUpdateSheet ? 9102 : 9101;
                 nm.notify(notifId, builder.build());
             } catch (Exception ignored) {}
         }
@@ -999,6 +1036,73 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void showUpdateNotification(final String title, final String body) {
             dispatchNotification(title, body, true);
+        }
+
+        @JavascriptInterface
+        public void cancelAppNotifications() {
+            try {
+                NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.cancel(9101);
+                    nm.cancel(9102);
+                }
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void openNotificationSettings() {
+            try {
+                Intent intent;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                    intent.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+                } else {
+                    intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    intent.setData(Uri.fromParts("package", getPackageName(), null));
+                }
+                startActivity(intent);
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void startBackgroundTransfer(final String title, final String subtitle, final int percent, final boolean paused) {
+            transferActiveInBg = true;
+            try {
+                Intent svc = new Intent(MainActivity.this, AuraSyncTransferService.class);
+                svc.setAction(AuraSyncTransferService.ACTION_START_OR_UPDATE);
+                svc.putExtra(AuraSyncTransferService.EXTRA_TITLE, title != null ? title : "AuraSync");
+                svc.putExtra(AuraSyncTransferService.EXTRA_SUBTITLE, subtitle != null ? subtitle : "");
+                svc.putExtra(AuraSyncTransferService.EXTRA_PERCENT, percent);
+                svc.putExtra(AuraSyncTransferService.EXTRA_PAUSED, paused);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(svc);
+                } else {
+                    startService(svc);
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public void updateBackgroundTransfer(final String title, final String subtitle, final int percent, final boolean paused) {
+            if (!transferActiveInBg) return;
+            try {
+                Intent svc = new Intent(MainActivity.this, AuraSyncTransferService.class);
+                svc.setAction(AuraSyncTransferService.ACTION_START_OR_UPDATE);
+                svc.putExtra(AuraSyncTransferService.EXTRA_TITLE, title != null ? title : "AuraSync");
+                svc.putExtra(AuraSyncTransferService.EXTRA_SUBTITLE, subtitle != null ? subtitle : "");
+                svc.putExtra(AuraSyncTransferService.EXTRA_PERCENT, percent);
+                svc.putExtra(AuraSyncTransferService.EXTRA_PAUSED, paused);
+                startService(svc);
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public void stopBackgroundTransfer() {
+            transferActiveInBg = false;
+            try {
+                Intent svc = new Intent(MainActivity.this, AuraSyncTransferService.class);
+                stopService(svc);
+            } catch (Throwable ignored) {}
         }
 
         @JavascriptInterface
@@ -1481,14 +1585,20 @@ public class MainActivity extends Activity {
                     HttpsURLConnection conn = null;
                     try {
                         Uri srcUri = Uri.parse(contentUriStr);
+                        boolean isFileScheme = "file".equalsIgnoreCase(srcUri.getScheme());
+                        File rawFile = isFileScheme && srcUri.getPath() != null ? new File(srcUri.getPath()) : null;
                         ContentResolver cr = getContentResolver();
                         long total = -1;
-                        try (Cursor c = cr.query(srcUri, null, null, null, null)) {
-                            if (c != null && c.moveToFirst()) {
-                                int idx = c.getColumnIndex(OpenableColumns.SIZE);
-                                if (idx >= 0) total = c.getLong(idx);
-                            }
-                        } catch (Exception ignored) {}
+                        if (rawFile != null && rawFile.isFile()) {
+                            total = rawFile.length();
+                        } else {
+                            try (Cursor c = cr.query(srcUri, null, null, null, null)) {
+                                if (c != null && c.moveToFirst()) {
+                                    int idx = c.getColumnIndex(OpenableColumns.SIZE);
+                                    if (idx >= 0) total = c.getLong(idx);
+                                }
+                            } catch (Exception ignored) {}
+                        }
 
                         conn = (HttpsURLConnection) new URL(uploadUrl).openConnection();
                         conn.setRequestMethod((method != null && !method.isEmpty()) ? method : "POST");
@@ -1513,7 +1623,8 @@ public class MainActivity extends Activity {
                         long sentBytes = 0;
                         long deltaBytes = 0;
                         long lastProgressAt = System.currentTimeMillis();
-                        try (InputStream in = cr.openInputStream(srcUri); OutputStream out = conn.getOutputStream()) {
+                        InputStream rawStream = (rawFile != null) ? new FileInputStream(rawFile) : cr.openInputStream(srcUri);
+                        try (InputStream in = rawStream; OutputStream out = conn.getOutputStream()) {
                             if (in == null) throw new RuntimeException("Cannot read shared file URI");
                             int n;
                             while ((n = in.read(buf)) > 0) {
@@ -1556,7 +1667,83 @@ public class MainActivity extends Activity {
             });
         }
 
-        private void collectMediaUri(ContentResolver cr, Uri baseUri, String kind, JSONArray out, int limit, java.util.Set<String> seen) {
+        private String classifyScannedFile(String name, String mime) {
+            String lower = name != null ? name.toLowerCase(Locale.US) : "";
+            String m = mime != null ? mime.toLowerCase(Locale.US) : "";
+            if (lower.endsWith(".apk") || lower.endsWith(".xapk") || lower.endsWith(".apkm") || lower.endsWith(".apks") || m.contains("android.package-archive")) {
+                return "apk";
+            }
+            if (lower.endsWith(".zip") || lower.endsWith(".rar") || lower.endsWith(".7z") || lower.endsWith(".tar") || lower.endsWith(".gz") || lower.endsWith(".bz2") || lower.endsWith(".xz")) {
+                return "archive";
+            }
+            if (m.startsWith("image/") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp") || lower.endsWith(".heic") || lower.endsWith(".heif") || lower.endsWith(".gif") || lower.endsWith(".bmp") || lower.endsWith(".dng")) {
+                return "image";
+            }
+            if (m.startsWith("video/") || lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".mkv") || lower.endsWith(".avi") || lower.endsWith(".webm") || lower.endsWith(".3gp") || lower.endsWith(".m4v")) {
+                return "video";
+            }
+            if (m.startsWith("audio/") || lower.endsWith(".mp3") || lower.endsWith(".m4a") || lower.endsWith(".wav") || lower.endsWith(".ogg") || lower.endsWith(".opus") || lower.endsWith(".aac") || lower.endsWith(".flac") || lower.endsWith(".amr")) {
+                return "audio";
+            }
+            return "doc";
+        }
+
+        private void incrementScanStats(int[] stats, String classified, String pathLower) {
+            if ("image".equals(classified)) stats[0]++;
+            else if ("video".equals(classified)) stats[1]++;
+            else if ("audio".equals(classified)) stats[2]++;
+            else if ("archive".equals(classified)) stats[3]++;
+            else if ("apk".equals(classified)) stats[4]++;
+            else stats[5]++;
+            if (pathLower != null && (pathLower.contains("/download/") || pathLower.contains("/downloads/"))) {
+                stats[6]++;
+            }
+        }
+
+        private void walkAllDeviceFiles(File dir, JSONArray out, int limit, java.util.Set<String> seen, int[] stats, int depth) {
+            if (dir == null || !dir.isDirectory() || depth > 10 || out.length() >= limit) return;
+            File[] children = dir.listFiles();
+            if (children == null) return;
+            for (File f : children) {
+                if (out.length() >= limit) break;
+                String name = f.getName();
+                if (name == null || name.isEmpty() || name.startsWith(".") || name.startsWith(".trashed-")) continue;
+                String abs = f.getAbsolutePath();
+                String lower = abs.toLowerCase(Locale.US);
+                if (lower.contains("/android/data") || lower.contains("/android/obb") || lower.contains("/.thumbnails")) continue;
+
+                if (f.isDirectory()) {
+                    walkAllDeviceFiles(f, out, limit, seen, stats, depth + 1);
+                } else if (f.isFile()) {
+                    long sizeBytes = f.length();
+                    if (sizeBytes <= 0L) continue;
+                    if (!seen.add(abs)) continue;
+                    try {
+                        String ext = "";
+                        int dot = name.lastIndexOf('.');
+                        if (dot >= 0 && dot < name.length() - 1) ext = name.substring(dot + 1).toLowerCase(Locale.US);
+                        String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                        if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
+                        String classified = classifyScannedFile(name, mime);
+                        incrementScanStats(stats, classified, lower);
+
+                        JSONObject obj = new JSONObject();
+                        obj.put("id", "native_fs_" + out.length() + "_" + Math.abs(abs.hashCode()));
+                        obj.put("name", name);
+                        obj.put("type", classified);
+                        obj.put("mimeType", mime);
+                        obj.put("sizeBytes", sizeBytes);
+                        obj.put("sizeMB", Math.round(((double) sizeBytes / 1048576.0) * 100.0) / 100.0);
+                        obj.put("uri", Uri.fromFile(f).toString());
+                        obj.put("filePath", abs);
+                        obj.put("dateModified", f.lastModified() / 1000L);
+                        out.put(obj);
+                    } catch (Exception ignored) {}
+                }
+            }
+        }
+
+        private void collectMediaUri(ContentResolver cr, Uri baseUri, String kind, JSONArray out, int limit, java.util.Set<String> seen, int[] stats) {
             if (out.length() >= limit) return;
             String[] projection = new String[] {
                 MediaStore.MediaColumns._ID,
@@ -1580,9 +1767,9 @@ public class MainActivity extends Activity {
                     long id = idCol >= 0 ? c.getLong(idCol) : -1L;
                     if (id < 0) continue;
                     String filePath = dataCol >= 0 ? c.getString(dataCol) : null;
+                    String lowerPath = filePath != null ? filePath.toLowerCase(Locale.US) : "";
                     if (filePath != null) {
-                        String lowerPath = filePath.toLowerCase(Locale.US);
-                        if (lowerPath.contains("/android/data/") || lowerPath.contains("/android/obb/") || lowerPath.contains("/.")) {
+                        if (lowerPath.contains("/android/data/") || lowerPath.contains("/android/obb/") || lowerPath.contains("/.") || lowerPath.contains("/.trashed-")) {
                             continue;
                         }
                     }
@@ -1600,12 +1787,8 @@ public class MainActivity extends Activity {
                     String mime = mimeCol >= 0 ? c.getString(mimeCol) : null;
                     if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
 
-                    String classified = kind;
-                    if ("doc".equals(kind)) {
-                        if (mime.startsWith("image/")) classified = "image";
-                        else if (mime.startsWith("video/")) classified = "video";
-                        else if (mime.startsWith("audio/")) classified = "audio";
-                    }
+                    String classified = classifyScannedFile(name, mime);
+                    incrementScanStats(stats, classified, lowerPath);
 
                     JSONObject obj = new JSONObject();
                     obj.put("id", "native_" + classified + "_" + id);
@@ -1628,25 +1811,40 @@ public class MainActivity extends Activity {
             try {
                 boolean hasAllFiles = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager();
                 JSONObject permsObj = new JSONObject(buildPermissionsStatusJson());
-                boolean hasMediaPerm = permsObj.optBoolean("photos", false) || permsObj.optBoolean("videos", false) || hasAllFiles;
+                boolean hasMediaPerm = permsObj.optBoolean("photos", false) || permsObj.optBoolean("videos", false) || permsObj.optBoolean("audio", false) || hasAllFiles;
                 res.put("permissionGranted", hasMediaPerm);
                 res.put("hasAllFilesAccess", hasAllFiles);
 
                 JSONArray arr = new JSONArray();
+                int[] stats = new int[7]; // [images, videos, audio, archives, apks, docs, downloads]
                 if (hasMediaPerm) {
-                    ContentResolver cr = getContentResolver();
                     java.util.Set<String> seen = new java.util.HashSet<>();
-                    collectMediaUri(cr, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image", arr, 1500, seen);
-                    collectMediaUri(cr, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", arr, 2200, seen);
-                    collectMediaUri(cr, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "audio", arr, 2500, seen);
-                    if (hasAllFiles || Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
-                        collectMediaUri(cr, MediaStore.Files.getContentUri("external"), "doc", arr, 3000, seen);
+                    int maxItems = 15000;
+                    if (hasAllFiles) {
+                        walkAllDeviceFiles(Environment.getExternalStorageDirectory(), arr, maxItems, seen, stats, 0);
                     }
+                    ContentResolver cr = getContentResolver();
+                    collectMediaUri(cr, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image", arr, maxItems, seen, stats);
+                    collectMediaUri(cr, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", arr, maxItems, seen, stats);
+                    collectMediaUri(cr, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "audio", arr, maxItems, seen, stats);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        collectMediaUri(cr, MediaStore.Downloads.EXTERNAL_CONTENT_URI, "doc", arr, maxItems, seen, stats);
+                    }
+                    collectMediaUri(cr, MediaStore.Files.getContentUri("external"), "doc", arr, maxItems, seen, stats);
                 }
                 long totalBytes = 0L;
                 for (int i = 0; i < arr.length(); i++) {
                     totalBytes += arr.getJSONObject(i).optLong("sizeBytes", 0L);
                 }
+                JSONObject cats = new JSONObject();
+                cats.put("images", stats[0]);
+                cats.put("videos", stats[1]);
+                cats.put("audio", stats[2]);
+                cats.put("archives", stats[3]);
+                cats.put("apks", stats[4]);
+                cats.put("docs", stats[5]);
+                cats.put("downloads", stats[6]);
+                res.put("categories", cats);
                 res.put("items", arr);
                 res.put("count", arr.length());
                 res.put("totalBytes", totalBytes);
@@ -1666,9 +1864,13 @@ public class MainActivity extends Activity {
             JSONObject res = new JSONObject();
             boolean deleted = false;
             try {
-                if (filePath != null && !filePath.trim().isEmpty()) {
+                String effectivePath = filePath;
+                if ((effectivePath == null || effectivePath.trim().isEmpty()) && contentUriStr != null && contentUriStr.startsWith("file://")) {
+                    effectivePath = Uri.parse(contentUriStr).getPath();
+                }
+                if (effectivePath != null && !effectivePath.trim().isEmpty()) {
                     File extRoot = Environment.getExternalStorageDirectory();
-                    File target = new File(filePath).getCanonicalFile();
+                    File target = new File(effectivePath).getCanonicalFile();
                     if (extRoot != null && target.getPath().startsWith(extRoot.getCanonicalPath() + File.separator) && target.exists() && target.isFile()) {
                         if (target.delete()) {
                             deleted = true;
@@ -1678,7 +1880,7 @@ public class MainActivity extends Activity {
                         }
                     }
                 }
-                if (!deleted && contentUriStr != null && !contentUriStr.trim().isEmpty()) {
+                if (!deleted && contentUriStr != null && !contentUriStr.trim().isEmpty() && !contentUriStr.startsWith("file://")) {
                     try {
                         int rows = getContentResolver().delete(Uri.parse(contentUriStr), null, null);
                         if (rows > 0) deleted = true;
@@ -1703,6 +1905,16 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        transferActiveInBg = false;
+        try {
+            if (transferCmdReceiver != null) {
+                unregisterReceiver(transferCmdReceiver);
+                transferCmdReceiver = null;
+            }
+        } catch (Throwable ignored) {}
+        try {
+            stopService(new Intent(this, AuraSyncTransferService.class));
+        } catch (Throwable ignored) {}
         closeActiveOAuthSocket();
         try { ioExecutor.shutdownNow(); } catch (Exception ignored) {}
         super.onDestroy();
