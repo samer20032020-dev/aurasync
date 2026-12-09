@@ -412,12 +412,13 @@ export default function MobileCloudExplorer({
     }
   };
 
-  // Memoized filtering & counts including 'audio'
+  // Memoized filtering & counts separating real Music vs Voice Recordings
   const { filteredFiles, counts } = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     let photos = 0;
     let videos = 0;
     let audio = 0;
+    let voice = 0;
     let docs = 0;
     const matched = [];
 
@@ -425,22 +426,26 @@ export default function MobileCloudExplorer({
       const f = files[i];
       if (!f) continue;
       const fType = f.type || mobileEngine.classifyFileType(f.name);
+      const isVoice = fType === 'audio' && Boolean(mobileEngine.isVoiceRecording?.(f));
       if (fType === 'image') photos++;
       else if (fType === 'video') videos++;
-      else if (fType === 'audio') audio++;
-      else docs++;
+      else if (fType === 'audio') {
+        if (isVoice) voice++;
+        else audio++;
+      } else docs++;
 
-      if (q && !(f.name || '').toLowerCase().includes(q)) continue;
+      if (q && !(f.name || '').toLowerCase().includes(q) && !(f.relativeDir || '').toLowerCase().includes(q)) continue;
       if (activeFilter === 'photos' && fType !== 'image') continue;
       if (activeFilter === 'videos' && fType !== 'video') continue;
-      if (activeFilter === 'audio' && fType !== 'audio') continue;
+      if (activeFilter === 'audio' && (fType !== 'audio' || isVoice)) continue;
+      if (activeFilter === 'voice' && (fType !== 'audio' || !isVoice)) continue;
       if (activeFilter === 'docs' && fType !== 'doc') continue;
       matched.push({ ...f, type: fType });
     }
 
     return {
       filteredFiles: matched,
-      counts: { all: files.length, photos, videos, audio, docs },
+      counts: { all: files.length, photos, videos, audio, voice, docs },
     };
   }, [files, searchQuery, activeFilter]);
 
@@ -485,11 +490,12 @@ export default function MobileCloudExplorer({
   }, [files, selectedIds, isBatchDownloading, isRtl, notify]);
 
   const filterChips = [
-    { id: 'all',    ar: 'الكل',       en: 'All',    count: counts.all },
-    { id: 'photos', ar: 'الصور',      en: 'Images', count: counts.photos },
-    { id: 'videos', ar: 'الفيديوهات', en: 'Videos', count: counts.videos },
-    { id: 'audio',  ar: 'الصوتيات',   en: 'Audio',  count: counts.audio },
-    { id: 'docs',   ar: 'المستندات',  en: 'Docs',   count: counts.docs },
+    { id: 'all',    ar: 'الكل',       en: 'All',        count: counts.all },
+    { id: 'photos', ar: 'الصور',      en: 'Images',     count: counts.photos },
+    { id: 'videos', ar: 'الفيديوهات', en: 'Videos',     count: counts.videos },
+    { id: 'audio',  ar: 'الموسيقى',   en: 'Music',      count: counts.audio },
+    { id: 'voice',  ar: 'التسجيلات',  en: 'Voice Notes', count: counts.voice },
+    { id: 'docs',   ar: 'المستندات',  en: 'Docs',       count: counts.docs },
   ];
 
   const hasActiveFilter = Boolean(searchQuery.trim()) || activeFilter !== 'all';
@@ -1207,6 +1213,22 @@ export default function MobileCloudExplorer({
                       >
                         {file.name}
                       </span>
+                      {file.relativeDir && (
+                        <span
+                          dir="ltr"
+                          style={{
+                            fontSize: 9.5,
+                            color: 'var(--m-text-muted)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            maxWidth: '100%',
+                            display: 'block',
+                          }}
+                        >
+                          📁 {file.relativeDir}
+                        </span>
+                      )}
                     </div>
                   )}
 

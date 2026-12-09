@@ -1387,8 +1387,14 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void downloadCloudFileReal(final String transferId, final String fileName, final String downloadUrl, final String method, final String headersJson) {
+            downloadCloudFileToDir(transferId, fileName, downloadUrl, method, headersJson, "");
+        }
+
+        @JavascriptInterface
+        public void downloadCloudFileToDir(final String transferId, final String fileName, final String downloadUrl, final String method, final String headersJson, final String relativeDir) {
             final String safeName = (fileName != null && !fileName.isEmpty() ? fileName : "aurasync-file")
                     .replaceAll("[\\\\/:*?\"<>|]", "_");
+            final String cleanRelDir = sanitizeRelativeDir(relativeDir);
             if (downloadUrl == null || !downloadUrl.toLowerCase(Locale.US).startsWith("https://")) {
                 emitNativeDownloadEvent(transferId, false, "Invalid HTTPS download URL", safeName);
                 return;
@@ -1442,22 +1448,40 @@ public class MainActivity extends Activity {
                             throw new RuntimeException("HTTP " + (conn != null ? conn.getResponseCode() : 0));
                         }
 
+                        boolean hasAllFiles = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager();
+                        boolean isVoiceDir = isVoiceRecordingItem(safeName, cleanRelDir.toLowerCase(Locale.US));
                         OutputStream outStream = null;
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            android.content.ContentValues values = new android.content.ContentValues();
-                            values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, safeName);
-                            values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/AuraSync");
-                            Uri savedUri = getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                            if (savedUri != null) {
-                                outStream = getContentResolver().openOutputStream(savedUri);
+                        File directOutFile = null;
+
+                        if (hasAllFiles && !cleanRelDir.isEmpty()) {
+                            File extRoot = Environment.getExternalStorageDirectory();
+                            File targetDir = new File(extRoot, cleanRelDir).getCanonicalFile();
+                            if (targetDir.getPath().startsWith(extRoot.getCanonicalPath() + File.separator)) {
+                                if (!targetDir.exists()) targetDir.mkdirs();
+                                if (isVoiceDir) {
+                                    try {
+                                        File noMedia = new File(targetDir, ".nomedia");
+                                        if (!noMedia.exists()) noMedia.createNewFile();
+                                    } catch (Exception ignored) {}
+                                }
+                                directOutFile = new File(targetDir, safeName);
+                                outStream = new FileOutputStream(directOutFile);
                             }
-                        } else {
-                            File dlDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "AuraSync");
-                            if (!dlDir.exists()) dlDir.mkdirs();
-                            outStream = new FileOutputStream(new File(dlDir, safeName));
                         }
 
-                        if (outStream == null) throw new RuntimeException("Unable to open Downloads destination");
+                        if (outStream == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            outStream = openScopedMediaStoreOutput(safeName, cleanRelDir, isVoiceDir);
+                        }
+                        if (outStream == null) {
+                            File targetDir = !cleanRelDir.isEmpty()
+                                ? new File(Environment.getExternalStorageDirectory(), cleanRelDir)
+                                : new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "AuraSync");
+                            if (!targetDir.exists()) targetDir.mkdirs();
+                            directOutFile = new File(targetDir, safeName);
+                            outStream = new FileOutputStream(directOutFile);
+                        }
+
+                        if (outStream == null) throw new RuntimeException("Unable to open restore destination");
 
                         byte[] buf = new byte[131072];
                         long readBytes = 0;
@@ -1483,6 +1507,12 @@ public class MainActivity extends Activity {
                             outStream.close();
                         }
 
+                        if (directOutFile != null && directOutFile.exists() && !isVoiceDir) {
+                            try {
+                                MediaScannerConnection.scanFile(MainActivity.this, new String[] { directOutFile.getAbsolutePath() }, null, null);
+                            } catch (Exception ignored) {}
+                        }
+
                         vibrate(30);
                         emitNativeDownloadEvent(transferId, true, null, safeName);
                     } catch (Exception err) {
@@ -1492,6 +1522,75 @@ public class MainActivity extends Activity {
                     }
                 }
             });
+        }
+
+        private OutputStream openScopedMediaStoreOutput(String safeName, String cleanRelDir, boolean isVoiceDir) {
+            try {
+                String classified = classifyScannedFile(safeName, "");
+                ContentResolver cr = getContentResolver();
+                Uri tableUri = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+                String relTarget = Environment.DIRECTORY_DOWNLOADS + "/AuraSync";
+
+                if ("image".equals(classified)) {
+                    tableUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+                    if (!cleanRelDir.isEmpty()) {
+                        String lower = cleanRelDir.toLowerCase(Locale.US);
+                        relTarget = (lower.startsWith("pictures/") || lower.equals("pictures") || lower.startsWith("dcim/") || lower.equals("dcim"))
+                            ? cleanRelDir
+                            : (Environment.DIRECTORY_PICTURES + "/" + cleanRelDir);
+                    } else {
+                        relTarget = Environment.DIRECTORY_PICTURES + "/AuraSync";
+                    }
+                } else if ("video".equals(classified)) {
+                    tableUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+                    if (!cleanRelDir.isEmpty()) {
+                        String lower = cleanRelDir.toLowerCase(Locale.US);
+                        relTarget = (lower.startsWith("movies/") || lower.equals("movies") || lower.startsWith("dcim/") || lower.equals("dcim") || lower.startsWith("pictures/"))
+                            ? cleanRelDir
+                            : (Environment.DIRECTORY_MOVIES + "/" + cleanRelDir);
+                    } else {
+                        relTarget = Environment.DIRECTORY_MOVIES + "/AuraSync";
+                    }
+                } else if ("audio".equals(classified)) {
+                    tableUri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+                    if (!cleanRelDir.isEmpty()) {
+                        String lower = cleanRelDir.toLowerCase(Locale.US);
+                        boolean allowedAudioRoot = lower.startsWith("music") || lower.startsWith("podcasts") || lower.startsWith("ringtones") || lower.startsWith("alarms") || lower.startsWith("notifications")
+                            || (Build.VERSION.SDK_INT >= 31 && lower.startsWith("recordings"));
+                        relTarget = allowedAudioRoot
+                            ? cleanRelDir
+                            : ((isVoiceDir && Build.VERSION.SDK_INT >= 31) ? ("Recordings/" + cleanRelDir) : (Environment.DIRECTORY_MUSIC + "/" + cleanRelDir));
+                    } else {
+                        relTarget = isVoiceDir && Build.VERSION.SDK_INT >= 31 ? "Recordings/AuraSync" : (Environment.DIRECTORY_MUSIC + "/AuraSync");
+                    }
+                } else if (!cleanRelDir.isEmpty()) {
+                    String lower = cleanRelDir.toLowerCase(Locale.US);
+                    if (lower.startsWith("documents")) {
+                        tableUri = MediaStore.Files.getContentUri("external");
+                        relTarget = cleanRelDir;
+                    } else if (lower.startsWith("download")) {
+                        tableUri = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+                        relTarget = cleanRelDir;
+                    }
+                }
+
+                android.content.ContentValues values = new android.content.ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, relTarget);
+                Uri savedUri = cr.insert(tableUri, values);
+                if (savedUri != null) {
+                    return cr.openOutputStream(savedUri);
+                }
+            } catch (Exception ignored) {}
+            try {
+                android.content.ContentValues fallback = new android.content.ContentValues();
+                fallback.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
+                fallback.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/AuraSync");
+                Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, fallback);
+                return uri != null ? getContentResolver().openOutputStream(uri) : null;
+            } catch (Exception ignored) {
+                return null;
+            }
         }
 
         @JavascriptInterface
@@ -1696,6 +1795,51 @@ public class MainActivity extends Activity {
             });
         }
 
+        private String sanitizeRelativeDir(String raw) {
+            if (raw == null || raw.trim().isEmpty()) return "";
+            String cleaned = raw.replace('\\', '/').trim();
+            String[] parts = cleaned.split("/");
+            StringBuilder sb = new StringBuilder();
+            for (String part : parts) {
+                if (part == null) continue;
+                String seg = part.trim();
+                if (seg.isEmpty() || ".".equals(seg) || "..".equals(seg)) continue;
+                if (sb.length() > 0) sb.append("/");
+                sb.append(seg);
+            }
+            return sb.toString();
+        }
+
+        private String extractRelativeDirFromAbs(String absPath) {
+            if (absPath == null || absPath.trim().isEmpty()) return "";
+            String norm = absPath.replace('\\', '/');
+            int slash = norm.lastIndexOf('/');
+            if (slash <= 0) return "";
+            String dir = norm.substring(0, slash);
+            dir = dir.replaceFirst("(?i)^/storage/emulated/\\d+/?", "")
+                     .replaceFirst("(?i)^/sdcard/?", "")
+                     .replaceFirst("(?i)^/storage/[^/]+/?", "");
+            return sanitizeRelativeDir(dir);
+        }
+
+        private boolean isVoiceRecordingItem(String name, String lowerPathOrDir) {
+            String n = name != null ? name.toLowerCase(Locale.US) : "";
+            String p = lowerPathOrDir != null ? lowerPathOrDir.toLowerCase(Locale.US) : "";
+            if (n.endsWith(".opus") || n.endsWith(".amr")) return true;
+            if (n.startsWith("ptt-") || n.startsWith("aud-") || n.startsWith("call_") || n.startsWith("voice_")) return true;
+            return p.contains("whatsapp voice notes")
+                || p.contains("whatsapp audio")
+                || p.contains("telegram audio")
+                || p.contains("callrecordings")
+                || p.contains("call recordings")
+                || p.contains("/call")
+                || p.equals("recordings")
+                || p.startsWith("recordings/")
+                || p.contains("/recordings")
+                || p.contains("sound_recorder")
+                || p.contains("voicerecorder");
+        }
+
         private String classifyScannedFile(String name, String mime) {
             String lower = name != null ? name.toLowerCase(Locale.US) : "";
             String m = mime != null ? mime.toLowerCase(Locale.US) : "";
@@ -1755,11 +1899,16 @@ public class MainActivity extends Activity {
                         if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
                         String classified = classifyScannedFile(name, mime);
                         incrementScanStats(stats, classified, lower);
+                        String relDir = extractRelativeDirFromAbs(abs);
 
                         JSONObject obj = new JSONObject();
                         obj.put("id", "native_fs_" + out.length() + "_" + Math.abs(abs.hashCode()));
                         obj.put("name", name);
                         obj.put("type", classified);
+                        if ("audio".equals(classified)) {
+                            obj.put("audioKind", isVoiceRecordingItem(name, lower) ? "voice" : "music");
+                        }
+                        if (!relDir.isEmpty()) obj.put("relativeDir", relDir);
                         obj.put("mimeType", mime);
                         obj.put("sizeBytes", sizeBytes);
                         obj.put("sizeMB", Math.round(((double) sizeBytes / 1048576.0) * 100.0) / 100.0);
@@ -1774,14 +1923,18 @@ public class MainActivity extends Activity {
 
         private void collectMediaUri(ContentResolver cr, Uri baseUri, String kind, JSONArray out, int limit, java.util.Set<String> seen, int[] stats) {
             if (out.length() >= limit) return;
-            String[] projection = new String[] {
+            java.util.List<String> projList = new java.util.ArrayList<>(java.util.Arrays.asList(
                 MediaStore.MediaColumns._ID,
                 MediaStore.MediaColumns.DISPLAY_NAME,
                 MediaStore.MediaColumns.MIME_TYPE,
                 MediaStore.MediaColumns.SIZE,
                 MediaStore.MediaColumns.DATA,
                 MediaStore.MediaColumns.DATE_MODIFIED
-            };
+            ));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                projList.add(MediaStore.MediaColumns.RELATIVE_PATH);
+            }
+            String[] projection = projList.toArray(new String[0]);
             String sortOrder = MediaStore.MediaColumns.DATE_MODIFIED + " DESC";
             try (Cursor c = cr.query(baseUri, projection, null, null, sortOrder)) {
                 if (c == null) return;
@@ -1791,6 +1944,7 @@ public class MainActivity extends Activity {
                 int sizeCol = c.getColumnIndex(MediaStore.MediaColumns.SIZE);
                 int dataCol = c.getColumnIndex(MediaStore.MediaColumns.DATA);
                 int dateCol = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED);
+                int relCol = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH) : -1;
 
                 while (c.moveToNext() && out.length() < limit) {
                     long id = idCol >= 0 ? c.getLong(idCol) : -1L;
@@ -1816,13 +1970,22 @@ public class MainActivity extends Activity {
                     String mime = mimeCol >= 0 ? c.getString(mimeCol) : null;
                     if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
 
+                    String relDir = (relCol >= 0 && c.getString(relCol) != null)
+                        ? sanitizeRelativeDir(c.getString(relCol))
+                        : extractRelativeDirFromAbs(filePath);
+                    String pathForCheck = !lowerPath.isEmpty() ? lowerPath : relDir.toLowerCase(Locale.US);
+
                     String classified = classifyScannedFile(name, mime);
-                    incrementScanStats(stats, classified, lowerPath);
+                    incrementScanStats(stats, classified, pathForCheck);
 
                     JSONObject obj = new JSONObject();
                     obj.put("id", "native_" + classified + "_" + id);
                     obj.put("name", name);
                     obj.put("type", classified);
+                    if ("audio".equals(classified)) {
+                        obj.put("audioKind", isVoiceRecordingItem(name, pathForCheck) ? "voice" : "music");
+                    }
+                    if (!relDir.isEmpty()) obj.put("relativeDir", relDir);
                     obj.put("mimeType", mime);
                     obj.put("sizeBytes", sizeBytes);
                     obj.put("sizeMB", Math.round(((double) sizeBytes / 1048576.0) * 100.0) / 100.0);

@@ -190,6 +190,7 @@ class MobileEngine {
     this.cachedUpdate        = null;
     this.lastSyncError       = null;
     this.folderIdCache       = new Map();
+    this.folderPromiseCache  = new Map();
     this.nativeUploadWaiters = new Map();
     this.nativeDownloadWaiters = new Map();
     this._activeTransfer     = null;
@@ -1084,6 +1085,132 @@ class MobileEngine {
       try { localStorage.setItem(STORAGE_KEY_TOKENS, JSON.stringify(next)); } catch (_) {}
     }
     this.folderIdCache.delete(providerId);
+    for (const k of Array.from(this.folderPromiseCache.keys())) {
+      if (k.startsWith(`${providerId}:`)) this.folderPromiseCache.delete(k);
+    }
+  }
+
+  _sanitizeRelDir(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    return raw
+      .replace(/\\/g, '/')
+      .split('/')
+      .map((s) => s.trim())
+      .filter((s) => s && s !== '.' && s !== '..')
+      .join('/');
+  }
+
+  _extractRelativeDir(item) {
+    if (!item) return '';
+    if (item.relativeDir) return this._sanitizeRelDir(String(item.relativeDir));
+    if (item.webkitRelativePath) {
+      const norm = String(item.webkitRelativePath).replace(/\\/g, '/');
+      const idx = norm.lastIndexOf('/');
+      if (idx > 0) return this._sanitizeRelDir(norm.slice(0, idx));
+    }
+    if (item.filePath) {
+      const norm = String(item.filePath).replace(/\\/g, '/');
+      const idx = norm.lastIndexOf('/');
+      if (idx > 0) {
+        const stripped = norm
+          .slice(0, idx)
+          .replace(/^\/storage\/emulated\/\d+\/?/i, '')
+          .replace(/^\/sdcard\/?/i, '')
+          .replace(/^\/storage\/[^/]+\/?/i, '');
+        return this._sanitizeRelDir(stripped);
+      }
+    }
+    return '';
+  }
+
+  isVoiceRecording(itemOrName, relDir = '', mime = '') {
+    if (itemOrName && typeof itemOrName === 'object') {
+      if (itemOrName.audioKind === 'voice') return true;
+      if (itemOrName.audioKind === 'music') return false;
+      relDir = itemOrName.relativeDir || itemOrName.filePath || relDir;
+      mime = itemOrName.mimeType || itemOrName.type || mime;
+      itemOrName = itemOrName.name || '';
+    }
+    const n = String(itemOrName || '').toLowerCase();
+    const p = String(relDir || '').replace(/\\/g, '/').toLowerCase();
+    if (n.endsWith('.opus') || n.endsWith('.amr')) return true;
+    if (n.startsWith('ptt-') || n.startsWith('aud-') || n.startsWith('call_') || n.startsWith('voice_')) return true;
+    return (
+      p.includes('whatsapp voice notes') ||
+      p.includes('whatsapp audio') ||
+      p.includes('telegram audio') ||
+      p.includes('callrecordings') ||
+      p.includes('call recordings') ||
+      p.includes('/call') ||
+      p === 'recordings' ||
+      p.startsWith('recordings/') ||
+      p.includes('/recordings') ||
+      p.includes('sound_recorder') ||
+      p.includes('voicerecorder')
+    );
+  }
+
+  _encodeDrivePathSegments(pathStr) {
+    return String(pathStr || '')
+      .split('/')
+      .filter(Boolean)
+      .map((s) => encodeURIComponent(s))
+      .join('/');
+  }
+
+  async _ensureGoogleSubfolder(token, rootFolderId, relDir) {
+    const clean = this._sanitizeRelDir(relDir);
+    if (!clean) return rootFolderId;
+    const segments = clean.split('/').filter(Boolean).slice(0, 6);
+    let parentId = rootFolderId;
+    let builtPath = '';
+
+    for (const seg of segments) {
+      builtPath = builtPath ? `${builtPath}/${seg}` : seg;
+      const cacheKey = `google:sub:${rootFolderId}:${builtPath}`;
+      if (this.folderIdCache.has(cacheKey)) {
+        parentId = this.folderIdCache.get(cacheKey);
+        continue;
+      }
+      if (this.folderPromiseCache.has(cacheKey)) {
+        parentId = await this.folderPromiseCache.get(cacheKey);
+        continue;
+      }
+      const p = (async (curParent, folderName) => {
+        const safeQName = folderName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        const q = encodeURIComponent(`mimeType='application/vnd.google-apps.folder' and trashed=false and name='${safeQName}' and '${curParent}' in parents`);
+        const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (listRes.ok) {
+          const data = await listRes.json();
+          if (data.files && data.files[0]?.id) {
+            this.folderIdCache.set(cacheKey, data.files[0].id);
+            return data.files[0].id;
+          }
+        }
+        const createRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: folderName, mimeType: 'application/vnd.google-apps.folder', parents: [curParent] })
+        });
+        if (!createRes.ok) return curParent;
+        const created = await createRes.json();
+        if (created?.id) {
+          this.folderIdCache.set(cacheKey, created.id);
+          return created.id;
+        }
+        return curParent;
+      })(parentId, seg);
+
+      this.folderPromiseCache.set(cacheKey, p);
+      try {
+        parentId = await p;
+      } finally {
+        this.folderPromiseCache.delete(cacheKey);
+      }
+    }
+    return parentId;
   }
 
   async ensureCloudFolder(providerId = 'google') {
@@ -1234,80 +1361,119 @@ class MobileEngine {
 
     try {
       if (targetProv === 'google') {
-        const q = encodeURIComponent(`'${folderId}' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'`);
-        let pageToken = null;
-        do {
-          const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=nextPageToken,files(id,name,size,mimeType,createdTime,thumbnailLink,webContentLink)&pageSize=200${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-          const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-          if (!res.ok) {
-            const errTxt = await res.text().catch(() => '');
-            throw new Error(`Google Drive sync failed (${res.status}): ${errTxt.slice(0, 120)}`);
-          }
-          const data = await res.json();
-          for (const f of (data.files || [])) {
-            remoteItems.push({
-              id: `gd_${f.id}`,
-              cloudFileId: f.id,
-              provider: 'google',
-              name: f.name,
-              type: this.classifyFileType(f.name, f.mimeType),
-              sizeMB: Math.max(0.1, Number(((Number(f.size) || 0) / (1024 * 1024)).toFixed(1))),
-              uploadedAt: f.createdTime ? new Date(f.createdTime).getTime() : Date.now(),
-              cloudFolder: MOBILE_FOLDER_NAME,
-              preview: f.thumbnailLink || null,
-              downloadUrl: `https://www.googleapis.com/drive/v3/files/${f.id}?alt=media`,
-              status: 'synced'
-            });
-          }
-          pageToken = data.nextPageToken || null;
-        } while (pageToken);
+        const folderQueue = [{ id: folderId, relDir: '' }];
+        const visitedFolders = new Set();
+        while (folderQueue.length > 0) {
+          const cur = folderQueue.shift();
+          if (!cur || !cur.id || visitedFolders.has(cur.id)) continue;
+          visitedFolders.add(cur.id);
+          const q = encodeURIComponent(`'${cur.id}' in parents and trashed=false`);
+          let pageToken = null;
+          do {
+            const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=nextPageToken,files(id,name,size,mimeType,createdTime,thumbnailLink,webContentLink,appProperties)&pageSize=200${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+            const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+            if (!res.ok) {
+              const errTxt = await res.text().catch(() => '');
+              throw new Error(`Google Drive sync failed (${res.status}): ${errTxt.slice(0, 120)}`);
+            }
+            const data = await res.json();
+            for (const f of (data.files || [])) {
+              if (f.mimeType === 'application/vnd.google-apps.folder') {
+                const subRel = cur.relDir ? `${cur.relDir}/${f.name}` : f.name;
+                folderQueue.push({ id: f.id, relDir: subRel });
+                continue;
+              }
+              const relDir = this._sanitizeRelDir(f.appProperties?.aurasyncRelDir || cur.relDir || '');
+              const fType = this.classifyFileType(f.name, f.mimeType);
+              remoteItems.push({
+                id: `gd_${f.id}`,
+                cloudFileId: f.id,
+                provider: 'google',
+                name: f.name,
+                type: fType,
+                audioKind: fType === 'audio' ? (this.isVoiceRecording(f.name, relDir, f.mimeType) ? 'voice' : 'music') : undefined,
+                relativeDir: relDir,
+                sizeMB: Math.max(0.1, Number(((Number(f.size) || 0) / (1024 * 1024)).toFixed(1))),
+                uploadedAt: f.createdTime ? new Date(f.createdTime).getTime() : Date.now(),
+                cloudFolder: MOBILE_FOLDER_NAME,
+                preview: f.thumbnailLink || null,
+                downloadUrl: `https://www.googleapis.com/drive/v3/files/${f.id}?alt=media`,
+                status: 'synced'
+              });
+            }
+            pageToken = data.nextPageToken || null;
+          } while (pageToken);
+        }
       } else if (targetProv === 'onedrive') {
-        let nextUrl = `https://graph.microsoft.com/v1.0/me/drive/items/${folderId}/children?$top=200`;
-        while (nextUrl) {
-          const res = await fetch(nextUrl, { headers: { Authorization: `Bearer ${token}` } });
-          if (!res.ok) {
-            const errTxt = await res.text().catch(() => '');
-            throw new Error(`OneDrive sync failed (${res.status}): ${errTxt.slice(0, 120)}`);
+        const odQueue = [{ url: `https://graph.microsoft.com/v1.0/me/drive/items/${folderId}/children?$top=200`, relDir: '' }];
+        while (odQueue.length > 0) {
+          const cur = odQueue.shift();
+          let nextUrl = cur.url;
+          while (nextUrl) {
+            const res = await fetch(nextUrl, { headers: { Authorization: `Bearer ${token}` } });
+            if (!res.ok) {
+              const errTxt = await res.text().catch(() => '');
+              throw new Error(`OneDrive sync failed (${res.status}): ${errTxt.slice(0, 120)}`);
+            }
+            const data = await res.json();
+            for (const f of (data.value || [])) {
+              if (f.folder) {
+                const subRel = cur.relDir ? `${cur.relDir}/${f.name}` : f.name;
+                odQueue.push({ url: `https://graph.microsoft.com/v1.0/me/drive/items/${f.id}/children?$top=200`, relDir: subRel });
+                continue;
+              }
+              const fType = this.classifyFileType(f.name, f.file && f.file.mimeType);
+              remoteItems.push({
+                id: `od_${f.id}`,
+                cloudFileId: f.id,
+                provider: 'onedrive',
+                name: f.name,
+                type: fType,
+                audioKind: fType === 'audio' ? (this.isVoiceRecording(f.name, cur.relDir, f.file?.mimeType) ? 'voice' : 'music') : undefined,
+                relativeDir: cur.relDir,
+                sizeMB: Math.max(0.1, Number(((Number(f.size) || 0) / (1024 * 1024)).toFixed(1))),
+                uploadedAt: f.createdDateTime ? new Date(f.createdDateTime).getTime() : Date.now(),
+                cloudFolder: MOBILE_FOLDER_NAME,
+                preview: null,
+                downloadUrl: f['@microsoft.graph.downloadUrl'] || `https://graph.microsoft.com/v1.0/me/drive/items/${f.id}/content`,
+                status: 'synced'
+              });
+            }
+            nextUrl = data['@odata.nextLink'] || null;
           }
-          const data = await res.json();
-          for (const f of (data.value || [])) {
-            if (f.folder) continue;
-            remoteItems.push({
-              id: `od_${f.id}`,
-              cloudFileId: f.id,
-              provider: 'onedrive',
-              name: f.name,
-              type: this.classifyFileType(f.name, f.file && f.file.mimeType),
-              sizeMB: Math.max(0.1, Number(((Number(f.size) || 0) / (1024 * 1024)).toFixed(1))),
-              uploadedAt: f.createdDateTime ? new Date(f.createdDateTime).getTime() : Date.now(),
-              cloudFolder: MOBILE_FOLDER_NAME,
-              preview: null,
-              downloadUrl: f['@microsoft.graph.downloadUrl'] || `https://graph.microsoft.com/v1.0/me/drive/items/${f.id}/content`,
-              status: 'synced'
-            });
-          }
-          nextUrl = data['@odata.nextLink'] || null;
         }
       } else if (targetProv === 'dropbox') {
         let res = await fetch('https://api.dropboxapi.com/2/files/list_folder', {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: folderId, limit: 200 })
+          body: JSON.stringify({ path: folderId, recursive: true, limit: 500 })
         });
         if (!res.ok) {
           const errTxt = await res.text().catch(() => '');
           throw new Error(`Dropbox sync failed (${res.status}): ${errTxt.slice(0, 120)}`);
         }
         let data = await res.json();
+        const rootPrefix = `${String(folderId || '').toLowerCase()}/`;
         while (true) {
           for (const f of (data.entries || [])) {
             if (f['.tag'] !== 'file') continue;
+            const disp = String(f.path_display || f.path_lower || '');
+            let relDir = '';
+            const low = disp.toLowerCase();
+            if (low.startsWith(rootPrefix)) {
+              const afterRoot = disp.slice(rootPrefix.length);
+              const lastSlash = afterRoot.lastIndexOf('/');
+              if (lastSlash > 0) relDir = this._sanitizeRelDir(afterRoot.slice(0, lastSlash));
+            }
+            const fType = this.classifyFileType(f.name);
             remoteItems.push({
               id: `db_${f.id || f.path_lower}`,
               cloudFileId: f.path_display || f.path_lower,
               provider: 'dropbox',
               name: f.name,
-              type: this.classifyFileType(f.name),
+              type: fType,
+              audioKind: fType === 'audio' ? (this.isVoiceRecording(f.name, relDir) ? 'voice' : 'music') : undefined,
+              relativeDir: relDir,
               sizeMB: Math.max(0.1, Number(((Number(f.size) || 0) / (1024 * 1024)).toFixed(1))),
               uploadedAt: f.server_modified ? new Date(f.server_modified).getTime() : Date.now(),
               cloudFolder: MOBILE_FOLDER_NAME,
@@ -1349,6 +1515,10 @@ class MobileEngine {
     const name = fileObj.name || `upload_${Date.now()}`;
     const mimeType = fileObj.type || 'application/octet-stream';
     const total = fileObj.size || 0;
+    const relDir = this._extractRelativeDir(fileObj);
+    const targetParent = relDir ? await this._ensureGoogleSubfolder(token, folderId, relDir) : folderId;
+    const bodyMeta = { name, parents: [targetParent], mimeType };
+    if (relDir) bodyMeta.appProperties = { aurasyncRelDir: relDir.slice(0, 118) };
 
     const initRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,size,mimeType,thumbnailLink', {
       method: 'POST',
@@ -1358,7 +1528,7 @@ class MobileEngine {
         'X-Upload-Content-Type': mimeType,
         'X-Upload-Content-Length': String(total)
       },
-      body: JSON.stringify({ name, parents: [folderId], mimeType })
+      body: JSON.stringify(bodyMeta)
     });
     if (!initRes.ok) {
       const text = await initRes.text().catch(() => '');
@@ -1404,12 +1574,15 @@ class MobileEngine {
       throw new Error('Google Drive resumable upload did not return file metadata');
     }
 
+    const fType = this.classifyFileType(name, mimeType);
     return {
       id: `gd_${uploaded.id}`,
       cloudFileId: uploaded.id,
       provider: 'google',
       name: uploaded.name || name,
-      type: this.classifyFileType(name, mimeType),
+      type: fType,
+      audioKind: fType === 'audio' ? (this.isVoiceRecording(name, relDir, mimeType) ? 'voice' : 'music') : undefined,
+      relativeDir: relDir,
       sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || total)) / (1024 * 1024)).toFixed(1))),
       uploadedAt: Date.now(),
       cloudFolder: MOBILE_FOLDER_NAME,
@@ -1423,8 +1596,10 @@ class MobileEngine {
     const name = fileObj.name || `upload_${Date.now()}`;
     const mimeType = fileObj.type || 'application/octet-stream';
     const total = fileObj.size || 0;
+    const relDir = this._extractRelativeDir(fileObj);
+    const nestedRel = this._encodeDrivePathSegments(relDir ? `${relDir}/${name}` : name);
 
-    const initRes = await fetch(`https://graph.microsoft.com/v1.0/me/drive/items/${folderId}:/${encodeURIComponent(name)}:/createUploadSession`, {
+    const initRes = await fetch(`https://graph.microsoft.com/v1.0/me/drive/items/${folderId}:/${nestedRel}:/createUploadSession`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1469,12 +1644,15 @@ class MobileEngine {
       throw new Error('OneDrive upload session did not return file metadata');
     }
 
+    const fType = this.classifyFileType(name, mimeType);
     return {
       id: `od_${uploaded.id}`,
       cloudFileId: uploaded.id,
       provider: 'onedrive',
       name: uploaded.name || name,
-      type: this.classifyFileType(name, mimeType),
+      type: fType,
+      audioKind: fType === 'audio' ? (this.isVoiceRecording(name, relDir, mimeType) ? 'voice' : 'music') : undefined,
+      relativeDir: relDir,
       sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || total)) / (1024 * 1024)).toFixed(1))),
       uploadedAt: Date.now(),
       cloudFolder: MOBILE_FOLDER_NAME,
@@ -1487,7 +1665,8 @@ class MobileEngine {
   async _uploadDropboxChunked(token, folderId, fileObj, onChunkProgress = null) {
     const name = fileObj.name || `upload_${Date.now()}`;
     const mimeType = fileObj.type || 'application/octet-stream';
-    const pathStr = `${folderId}/${name}`;
+    const relDir = this._extractRelativeDir(fileObj);
+    const pathStr = relDir ? `${folderId}/${relDir}/${name}` : `${folderId}/${name}`;
     const total = fileObj.size || 0;
 
     let offset = 0;
@@ -1563,12 +1742,15 @@ class MobileEngine {
       throw new Error('Dropbox chunked upload did not return file metadata');
     }
 
+    const fType = this.classifyFileType(name, mimeType);
     return {
       id: `db_${uploaded.id || uploaded.path_lower}`,
       cloudFileId: uploaded.path_display || uploaded.path_lower || pathStr,
       provider: 'dropbox',
       name: uploaded.name || name,
-      type: this.classifyFileType(name, mimeType),
+      type: fType,
+      audioKind: fType === 'audio' ? (this.isVoiceRecording(name, relDir, mimeType) ? 'voice' : 'music') : undefined,
+      relativeDir: relDir,
       sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || total)) / (1024 * 1024)).toFixed(1))),
       uploadedAt: Date.now(),
       cloudFolder: MOBILE_FOLDER_NAME,
@@ -1647,12 +1829,17 @@ class MobileEngine {
     const name = fileObj.name || `upload_${Date.now()}`;
     const mimeType = fileObj.type || 'application/octet-stream';
     const size = Number(fileObj.size || 0);
+    const relDir = this._extractRelativeDir(fileObj);
+    const fType = this.classifyFileType(name, mimeType);
+    const audioKind = fType === 'audio' ? (this.isVoiceRecording(name, relDir, mimeType) ? 'voice' : 'music') : undefined;
 
     if (providerId === 'google') {
       if (size > CHUNKED_THRESHOLD) {
         return this._uploadGoogleResumable(token, folderId, fileObj, onChunkProgress);
       }
-      const metadata = { name, parents: [folderId] };
+      const targetParent = relDir ? await this._ensureGoogleSubfolder(token, folderId, relDir) : folderId;
+      const metadata = { name, parents: [targetParent] };
+      if (relDir) metadata.appProperties = { aurasyncRelDir: relDir.slice(0, 118) };
       const form = new FormData();
       form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
       form.append('file', fileObj);
@@ -1672,7 +1859,9 @@ class MobileEngine {
         cloudFileId: uploaded.id,
         provider: 'google',
         name: uploaded.name || name,
-        type: this.classifyFileType(name, mimeType),
+        type: fType,
+        audioKind,
+        relativeDir: relDir,
         sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || size)) / (1024 * 1024)).toFixed(1))),
         uploadedAt: Date.now(),
         cloudFolder: MOBILE_FOLDER_NAME,
@@ -1686,7 +1875,8 @@ class MobileEngine {
       if (size > CHUNKED_THRESHOLD) {
         return this._uploadOneDriveChunked(token, folderId, fileObj, onChunkProgress);
       }
-      const endpoint = `https://graph.microsoft.com/v1.0/me/drive/items/${folderId}:/${encodeURIComponent(name)}:/content`;
+      const nestedRel = this._encodeDrivePathSegments(relDir ? `${relDir}/${name}` : name);
+      const endpoint = `https://graph.microsoft.com/v1.0/me/drive/items/${folderId}:/${nestedRel}:/content`;
       const res = await this._xhrUpload(endpoint, {
         method: 'PUT',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': mimeType },
@@ -1703,7 +1893,9 @@ class MobileEngine {
         cloudFileId: uploaded.id,
         provider: 'onedrive',
         name: uploaded.name || name,
-        type: this.classifyFileType(name, mimeType),
+        type: fType,
+        audioKind,
+        relativeDir: relDir,
         sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || size)) / (1024 * 1024)).toFixed(1))),
         uploadedAt: Date.now(),
         cloudFolder: MOBILE_FOLDER_NAME,
@@ -1717,7 +1909,7 @@ class MobileEngine {
       if (size > CHUNKED_THRESHOLD) {
         return this._uploadDropboxChunked(token, folderId, fileObj, onChunkProgress);
       }
-      const pathStr = `${folderId}/${name}`;
+      const pathStr = relDir ? `${folderId}/${relDir}/${name}` : `${folderId}/${name}`;
       const res = await this._xhrUpload('https://content.dropboxapi.com/2/files/upload', {
         method: 'POST',
         headers: {
@@ -1738,7 +1930,9 @@ class MobileEngine {
         cloudFileId: uploaded.path_display || uploaded.path_lower || pathStr,
         provider: 'dropbox',
         name: uploaded.name || name,
-        type: this.classifyFileType(name, mimeType),
+        type: fType,
+        audioKind,
+        relativeDir: relDir,
         sizeMB: Math.max(0.1, Number((((Number(uploaded.size) || size)) / (1024 * 1024)).toFixed(1))),
         uploadedAt: Date.now(),
         cloudFolder: MOBILE_FOLDER_NAME,
@@ -1754,32 +1948,37 @@ class MobileEngine {
   async _uploadNativeContentUri(providerId, token, folderId, item, index, signal = null) {
     const transferId = `tx_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 6)}`;
     const safeName = item.name || `shared_${Date.now()}_${index}`;
+    const relDir = this._extractRelativeDir(item);
     let uploadUrl = '';
     let method = 'POST';
     let headers = { Authorization: `Bearer ${token}` };
 
     if (providerId === 'onedrive') {
-      uploadUrl = `https://graph.microsoft.com/v1.0/me/drive/items/${folderId}:/${encodeURIComponent(safeName)}:/content`;
+      const nestedRel = this._encodeDrivePathSegments(relDir ? `${relDir}/${safeName}` : safeName);
+      uploadUrl = `https://graph.microsoft.com/v1.0/me/drive/items/${folderId}:/${nestedRel}:/content`;
       method = 'PUT';
       headers['Content-Type'] = 'application/octet-stream';
     } else if (providerId === 'dropbox') {
       uploadUrl = 'https://content.dropboxapi.com/2/files/upload';
       headers['Content-Type'] = 'application/octet-stream';
+      const dbPath = relDir ? `${folderId}/${relDir}/${safeName}` : `${folderId}/${safeName}`;
       headers['Dropbox-API-Arg'] = encodeDropboxArg({
-        path: `${folderId}/${safeName}`,
+        path: dbPath,
         mode: 'overwrite',
         autorename: false,
         mute: true
       });
     } else {
-      // Initiate resumable Google Drive session directly into aurasync-mobile with original filename
+      const targetParent = relDir ? await this._ensureGoogleSubfolder(token, folderId, relDir) : folderId;
+      const bodyMeta = { name: safeName, parents: [targetParent] };
+      if (relDir) bodyMeta.appProperties = { aurasyncRelDir: relDir.slice(0, 118) };
       const initRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,size,mimeType,thumbnailLink', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json; charset=UTF-8'
         },
-        body: JSON.stringify({ name: safeName, parents: [folderId] }),
+        body: JSON.stringify(bodyMeta),
         signal: signal || undefined
       });
       if (!initRes.ok) {
@@ -1828,13 +2027,17 @@ class MobileEngine {
         : providerId === 'onedrive' && meta.id
         ? `https://graph.microsoft.com/v1.0/me/drive/items/${meta.id}/content`
         : null;
+    const fType = this.classifyFileType(safeName, meta.mimeType || item.mimeType || '');
+    const audioKind = fType === 'audio' ? (item.audioKind || (this.isVoiceRecording(safeName, relDir, item.mimeType) ? 'voice' : 'music')) : undefined;
 
     return {
       id: `${providerId === 'google' ? 'gd' : providerId === 'onedrive' ? 'od' : 'db'}_${cloudFileId || Date.now()}_${index}`,
       cloudFileId,
       provider: providerId,
       name: meta.name || safeName,
-      type: this.classifyFileType(safeName, meta.mimeType || ''),
+      type: fType,
+      audioKind,
+      relativeDir: relDir,
       sizeMB: item.sizeMB != null ? Number(item.sizeMB) : (meta.size ? Math.max(0.1, Number((Number(meta.size) / 1048576).toFixed(1))) : 0),
       uploadedAt: Date.now(),
       cloudFolder: MOBILE_FOLDER_NAME,
@@ -2504,9 +2707,9 @@ class MobileEngine {
     return updated;
   }
 
-  async _downloadNative(fileName, url, method, headersObj) {
+  async _downloadNative(fileName, url, method, headersObj, relativeDir = '') {
     const transferId = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    if (window.AuraSyncAndroid?.downloadCloudFileReal) {
+    if (window.AuraSyncAndroid?.downloadCloudFileToDir || window.AuraSyncAndroid?.downloadCloudFileReal) {
       return await new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           if (this.nativeDownloadWaiters.delete(transferId)) {
@@ -2515,13 +2718,24 @@ class MobileEngine {
         }, NATIVE_WAIT_TIMEOUT);
         this.nativeDownloadWaiters.set(transferId, { resolve, reject, timer });
         try {
-          window.AuraSyncAndroid.downloadCloudFileReal(
-            transferId,
-            fileName,
-            url,
-            method || 'GET',
-            JSON.stringify(headersObj || {})
-          );
+          if (window.AuraSyncAndroid.downloadCloudFileToDir) {
+            window.AuraSyncAndroid.downloadCloudFileToDir(
+              transferId,
+              fileName,
+              url,
+              method || 'GET',
+              JSON.stringify(headersObj || {}),
+              this._sanitizeRelDir(relativeDir || '')
+            );
+          } else {
+            window.AuraSyncAndroid.downloadCloudFileReal(
+              transferId,
+              fileName,
+              url,
+              method || 'GET',
+              JSON.stringify(headersObj || {})
+            );
+          }
         } catch (err) {
           clearTimeout(timer);
           this.nativeDownloadWaiters.delete(transferId);
@@ -2543,14 +2757,15 @@ class MobileEngine {
     const prov = file.provider || 'google';
     const token = await this.ensureValidToken(prov);
     if (!token) throw new Error('Authentication expired — please sign in again');
+    const targetRelDir = this._sanitizeRelDir(file.relativeDir || '');
 
     if (prov === 'dropbox' && file.cloudFileId) {
       const dropboxHeaders = {
         Authorization: `Bearer ${token}`,
         'Dropbox-API-Arg': encodeDropboxArg({ path: file.cloudFileId })
       };
-      if (typeof window !== 'undefined' && window.AuraSyncAndroid?.downloadCloudFileReal) {
-        await this._downloadNative(file.name, 'https://content.dropboxapi.com/2/files/download', 'POST', dropboxHeaders);
+      if (typeof window !== 'undefined' && (window.AuraSyncAndroid?.downloadCloudFileToDir || window.AuraSyncAndroid?.downloadCloudFileReal)) {
+        await this._downloadNative(file.name, 'https://content.dropboxapi.com/2/files/download', 'POST', dropboxHeaders, targetRelDir);
         return true;
       }
       const res = await fetch('https://content.dropboxapi.com/2/files/download', {
@@ -2566,8 +2781,8 @@ class MobileEngine {
     if (file.downloadUrl) {
       const sendAuth = !(prov === 'onedrive' && !String(file.downloadUrl).startsWith('https://graph.microsoft.com/'));
       const headers = sendAuth ? { Authorization: `Bearer ${token}` } : {};
-      if (typeof window !== 'undefined' && (window.AuraSyncAndroid?.downloadCloudFileReal || window.AuraSyncAndroid?.downloadCloudFileWithAuth)) {
-        await this._downloadNative(file.name, file.downloadUrl, 'GET', headers);
+      if (typeof window !== 'undefined' && (window.AuraSyncAndroid?.downloadCloudFileToDir || window.AuraSyncAndroid?.downloadCloudFileReal || window.AuraSyncAndroid?.downloadCloudFileWithAuth)) {
+        await this._downloadNative(file.name, file.downloadUrl, 'GET', headers, targetRelDir);
         return true;
       }
       const res = await fetch(file.downloadUrl, { headers });
@@ -2697,21 +2912,18 @@ class MobileEngine {
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       if (!it) continue;
-      const rawPath = String(it.filePath || '').replace(/\\/g, '/');
+      const relDir = this._extractRelativeDir(it);
       let folderKey = 'device';
       let folderName = 'ملفات عامة';
-      if (rawPath) {
-        const cleaned = rawPath
-          .replace(/^\/storage\/emulated\/\d+\//i, '')
-          .replace(/^\/sdcard\//i, '')
-          .replace(/^\/storage\/[^/]+\//i, '');
-        const parts = cleaned.split('/').filter(Boolean);
-        if (parts.length <= 1) {
-          folderKey = '__root__';
-          folderName = 'المجلد الرئيسي (Root)';
-        } else if (parts[0].toLowerCase() === 'android' && parts[1]?.toLowerCase() === 'media' && parts.length > 3) {
-          folderKey = `${parts[0]}/${parts[1]}/${parts[2]}`;
-          folderName = parts[2];
+      if (relDir) {
+        const parts = relDir.split('/').filter(Boolean);
+        if (parts[0].toLowerCase() === 'android' && parts[1]?.toLowerCase() === 'media' && parts.length >= 3) {
+          folderKey = parts.slice(0, Math.min(5, parts.length)).join('/');
+          folderName = parts.slice(2, Math.min(5, parts.length)).join('/');
+        } else if (parts.length >= 2) {
+          // Preserve exact gallery/album subfolders like Pictures/1, Pictures/2, DCIM/Camera
+          folderKey = `${parts[0]}/${parts[1]}`;
+          folderName = folderKey;
         } else {
           folderKey = parts[0];
           folderName = parts[0];

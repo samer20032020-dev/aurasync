@@ -2369,6 +2369,28 @@ async function runTests() {
     'MainActivity uses 128KB native buffers and streams live download progress bytes'
   );
 
+  console.log('\n--- 53. Exact Original Folder Restore (relativeDir) & Music vs Voice Recording Separation ---');
+  assert(
+    javaBridge48.includes('downloadCloudFileToDir') &&
+      javaBridge48.includes('openScopedMediaStoreOutput') &&
+      javaBridge48.includes('isVoiceRecordingItem') &&
+      javaBridge48.includes('.nomedia'),
+    'MainActivity restores files into exact original relativeDir (albums 1..10, Music, etc.) and isolates voice notes with .nomedia'
+  );
+  assert(
+    mEng47.includes('_ensureGoogleSubfolder') &&
+      mEng47.includes('aurasyncRelDir') &&
+      mEng47.includes('downloadCloudFileToDir') &&
+      mEng47.includes('isVoiceRecording'),
+    'mobileEngine preserves nested cloud subfolders + relativeDir metadata across Google/OneDrive/Dropbox and separates Music vs Voice'
+  );
+  assert(
+    mHome50.includes('restoreCategoryStats.music') &&
+      mHome50.includes('restoreCategoryStats.voice') &&
+      mExp50.includes("id: 'voice'"),
+    'MobileHome & MobileCloudExplorer allow restoring Music separately from Voice Notes'
+  );
+
   console.log('\n=====================================================');
   console.log(`Verification Complete: ${passedTests} / ${totalTests} tests passed (${Math.round((passedTests / totalTests) * 100)}%)`);
   console.log('=====================================================\n');

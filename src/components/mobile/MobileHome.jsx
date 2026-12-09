@@ -19,7 +19,7 @@ const CLOUD_OPTIONS = [
 ];
 
 export default function MobileHome({
-  version = '1.0.82',
+  version = '1.0.83',
   theme = 'dark',
   isDark: isDarkProp,
   liteMode: liteModeProp,
@@ -504,6 +504,8 @@ export default function MobileHome({
       : uploadedFiles.filter((f) => {
           const t = f.type || mobileEngine.classifyFileType(f.name);
           if (catKey === 'doc') return t !== 'image' && t !== 'video' && t !== 'audio';
+          if (catKey === 'music') return t === 'audio' && !mobileEngine.isVoiceRecording?.(f);
+          if (catKey === 'voice') return t === 'audio' && Boolean(mobileEngine.isVoiceRecording?.(f));
           return t === catKey;
         });
     if (!subset || subset.length === 0) {
@@ -514,7 +516,7 @@ export default function MobileHome({
     triggerHaptic(25);
     if (notifyToast) {
       notifyToast(
-        mt(isRtl, `بدء استعادة ${subset.length.toLocaleString()} ملف...`, `Starting restore of ${subset.length.toLocaleString()} file(s)...`),
+        mt(isRtl, `بدء استعادة ${subset.length.toLocaleString()} ملف إلى مجلداتها الأصلية...`, `Starting restore of ${subset.length.toLocaleString()} file(s) to original folders...`),
         'info'
       );
     }
@@ -552,13 +554,15 @@ export default function MobileHome({
   }, [scannedFolders, selectedFolders]);
 
   const restoreCategoryStats = useMemo(() => {
-    const stats = { image: 0, video: 0, audio: 0, doc: 0 };
+    const stats = { image: 0, video: 0, music: 0, voice: 0, doc: 0 };
     for (const f of uploadedFiles) {
       const t = f.type || mobileEngine.classifyFileType(f.name);
       if (t === 'image') stats.image += 1;
       else if (t === 'video') stats.video += 1;
-      else if (t === 'audio') stats.audio += 1;
-      else stats.doc += 1;
+      else if (t === 'audio') {
+        if (mobileEngine.isVoiceRecording?.(f)) stats.voice += 1;
+        else stats.music += 1;
+      } else stats.doc += 1;
     }
     return stats;
   }, [uploadedFiles]);
@@ -1506,13 +1510,14 @@ export default function MobileHome({
         open={showRestoreSheet}
         onClose={() => setShowRestoreSheet(false)}
         title={mt(isRtl, 'استعادة وتنزيل من السحابة', 'Restore & Download by Category')}
-        subtitle={mt(isRtl, 'استعد قسماً كاملاً بنقرة واحدة بدون تحديد ملف تلو الآخر', 'Restore entire categories in 1 tap instead of 1 by 1')}
+        subtitle={mt(isRtl, 'كل صورة وأغنية وملف يعود تلقائياً لمجلده الأصلي (مع فصل التسجيلات عن الأغاني)', 'Restores into original folders & keeps voice recordings separate from Music')}
         closeLabel={mt(isRtl, 'إغلاق', 'Close')}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
           {[
-            { key: 'audio', icon: '🎵', ar: 'استعادة كل الصوتيات', en: 'Restore All Audio', count: restoreCategoryStats.audio },
-            { key: 'image', icon: '🖼️', ar: 'استعادة كل الصور', en: 'Restore All Photos', count: restoreCategoryStats.image },
+            { key: 'music', icon: '🎵', ar: 'استعادة الموسيقى والأغاني فقط', en: 'Restore Music & Songs Only', count: restoreCategoryStats.music },
+            { key: 'voice', icon: '🎙️', ar: 'استعادة التسجيلات الصوتية والمكالمات', en: 'Restore Voice Notes & Calls', count: restoreCategoryStats.voice },
+            { key: 'image', icon: '🖼️', ar: 'استعادة كل الصور لألبوماتها الأصلية', en: 'Restore Photos to Original Albums', count: restoreCategoryStats.image },
             { key: 'video', icon: '🎬', ar: 'استعادة كل الفيديوهات', en: 'Restore All Videos', count: restoreCategoryStats.video },
             { key: 'doc',   icon: '📄', ar: 'استعادة كل المستندات والملفات', en: 'Restore All Docs & APKs', count: restoreCategoryStats.doc },
             { key: 'all',   icon: '☁️', ar: 'استعادة جميع الملفات بالكامل', en: 'Restore Everything', count: uploadedFiles.length },
